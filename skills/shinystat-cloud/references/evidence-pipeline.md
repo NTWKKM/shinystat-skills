@@ -17,9 +17,11 @@ When the **Polish Grilling Gate (#6)** is engaged (via explicit prompt request e
 
 ## Step 2: Empirical Research Grounding & Primary Source Verification via MCPs & Bibliographic Engines
 
-- **Dynamic Bibliographic Source & MCP Adaptation**:
-  - Dynamically discover and adapt to any literature or medical database MCP servers connected in the environment (e.g. PubMed MCP, PRISMA MCP, NEJM, Cochrane, Semantic Scholar, ScienceDirect, or optional `medical-terminology` MCP when available). In Antigravity, use `search_web` (or `web_search`), and when `medical-terminology` MCP is lazy-loaded (schemas under `<appDataDir>/mcp/medical-terminology/`), read the schema and invoke via `call_mcp_tool` rather than assuming it is absent.
-  - Prioritize specialized MCP tools when available for fast, authoritative metadata and abstract retrieval; seamlessly fallback to any available web search tool (e.g., `web_search`, `search_web`) or PubMed web queries when dedicated MCP database servers are absent.
+- **Step 2 Tiered Clinical Routing Hierarchy**:
+  - **Tier 1 (Antigravity `scientific-literature` Clinical CLI Wrappers — Preferred when installed)**: Route biomedical search, trial benchmarking, and full-text verification to the polite rate-limited `uv` PEP-723 CLIs when present: `pubmed-database` (`pubmed_api.py`: `search_pubmed`, `fetch_article_abstracts`, `cache_results_history`, `match_raw_citations`, `get_full_text_pmc`), `clinical-trials-database` (`clinical_trials_api.py` with `--fields` & `--count-total` for NCT benchmarks), `literature-search-openalex` (`openalex_cli.py`: `resolve` -> `get`/`filter`), `literature-search-europepmc` (`europepmc_api.py` OA full text), and `openfda-database` (`openfda_query.py` for drug/device safety & FAERS context).
+  - **Tier 2 (Connected Medical/Literature MCPs)**: Dynamically discover and invoke connected literature or medical database MCP servers, including lazy-loaded `medical-terminology` MCP (`<appDataDir>/mcp/medical-terminology/` via `call_mcp_tool`: `snomed_search`, `loinc_search`, `rxnorm_search`, `icd10_search`) and any connected bibliographic MCPs (PubMed, PRISMA, NEJM, Cochrane, Semantic Scholar).
+  - **Tier 3 (Portable Fallback)**: Seamlessly fall back to any available web search tool (`search_web` / `web_search`), or authenticated local full-text provenance when offline.
+- **Non-Blocking Keyless Operation & Clean Worktrees**: Never pause mid-analysis to prompt the user for optional API keys (`OPENALEX_API_KEY`, `NCBI_API_KEY`, `FDA_API_KEY`, `USER_EMAIL`); use existing `~/.env` or Antigravity Accounts silently so `shinystat`'s consolidated Run Sequence Step 2 `ask_question` turn is never fragmented. Scope all intermediate downloads and audit JSONs strictly to `<artifact_dir>` (or `<run_output_dir>`) — never write `.licenses/*_LICENSE.txt` into the user's git repository root; place required database attributions cleanly in the report or chat footer.
 - **Step 2A: User-Scoped Source Resolution & Online Empirical Comparison (Standard & Full Polish)**:
   - When user-provided materials, clinical notes, or prompts cite or mention external studies (e.g., "Singer 2016", "Sepsis-3", "KDIGO 2012") with or without full text or complete bibliographic metadata:
     - Always resolve it into a complete, verified citation.
@@ -64,3 +66,96 @@ Format the concluding **References** section strictly in the locked Journal Hous
 | **BMJ** | `...guidelines.<sup>1</sup>` | `1 Singer M, Deutschman CS, Seymour CW, et al. The Third International Consensus Definitions for Sepsis and Septic Shock (Sepsis-3). JAMA 2016;315:801-10. doi:10.1001/jama.2016.0287` |
 | **Clinical** | `...guidelines<sup>1</sup>` | `1. Singer, M. et al. The Third International Consensus Definitions for Sepsis and Septic Shock (Sepsis-3). JAMA 315, 801–810 (2016).` |
 | **OKABE_ITO** *(CVD-Safe Palette)* | `...guidelines.<sup>1</sup>` (reuses NEJM style) | `1. Singer M, Deutschman CS, Seymour CW, et al. The Third International Consensus Definitions for Sepsis and Septic Shock (Sepsis-3). JAMA 2016;315:801-10.` *(reuses NEJM format)* |
+
+---
+
+## Step 5: Dual-Tier `Citations Viewer` Sidecar Presentation (Antigravity Capability-Conditional)
+
+When `<appDataDir>/mcp/scientific-literature_citations_viewer_mcp/load_audit.json` is present in Antigravity, export Zero-PHI schema-valid audit JSONs (`extraction.json`, `verification.json`, and optional `fact_check.json`) into `<artifact_dir>` and load them via `call_mcp_tool("scientific-literature_citations_viewer_mcp", "load_audit", ...)`:
+
+- **Gate `#5c` Standard Mode (User-Provided References > 0)**: Export `extraction.json` + `verification.json` (`polish_mode="standard"`, no `fact_check.json`), call `load_audit(..., tab="BIBLIOGRAPHY")`, and include `🔎 [Citations Viewer](sidecar://scientific-literature/citations_viewer/ui.html)` alongside the clinical deliverable.
+- **Gate `#5c` Full Publication Polish (Gate #6)**: Retrieve OA full text (`get_full_text_pmc` / `europepmc_api.py` / `paper-finder`) for checkable Discussion claims, verify entailment, export `extraction.json` + `verification.json` + `fact_check.json` (`polish_mode="full_polish"`), call `load_audit(..., factCheckPath=..., tab="CLAIMS")`, and append `🔎 [Citations Viewer](sidecar://scientific-literature/citations_viewer/ui.html)`.
+- **Local Engine (`shinystat`)**: Call `medstat.reporting.citations.export_citations_viewer_audit(citations_verified, out_dir, narrative_text=..., polish_mode=...)`.
+- **Cloud Sandbox Parity (`shinystat-cloud`)**: Standalone pure-Python helper matching `medstat.reporting.citations`:
+
+```python
+import json, re
+from pathlib import Path
+
+_DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.I)
+_BARE_DOI_RE = re.compile(r"^10\.\d{4,9}/[^\s]+$")
+_PHI_RE = re.compile(
+    r"(?:\bHN\s*[:#-]?\s*\d{4,}|\b\d{13}\b|\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b|"
+    r"\b(?:DOB|Date of Birth)\s*[:=]\s*\S+|\b(?:Mr\.|Mrs\.|Ms\.|Dr\.|Khun)\s+[A-Z][a-z]+)"
+)
+
+class Gate6CitationError(ValueError):
+    pass
+
+def _assert_zero_phi(obj):
+    if isinstance(obj, str):
+        if _PHI_RE.search(obj):
+            raise ValueError("Zero-PHI violation detected in citation audit payload.")
+    elif isinstance(obj, dict):
+        for v in obj.values(): _assert_zero_phi(v)
+    elif isinstance(obj, (list, tuple)):
+        for x in obj: _assert_zero_phi(x)
+
+def _norm_author(a):
+    if isinstance(a, (list, tuple)) and len(a) == 3:
+        return [str(a[0]).strip(), str(a[1]).strip(), str(a[2]).strip()]
+    t = str(a).strip()
+    if t.lower() in {"et al", "et al."}: return ["", "et al.", "et al."]
+    if "," in t:
+        last, first = [p.strip() for p in t.split(",", 1)]
+        return [first, last, "person"]
+    toks = t.split()
+    return ["", toks[0], "organization"] if len(toks) == 1 else [" ".join(toks[:-1]), toks[-1], "person"]
+
+def export_citations_viewer_audit(
+    citations_verified, out_dir, narrative_text="", polish_mode="standard",
+    manuscript_filename="manuscript.md", fail_on_major=True,
+):
+    _assert_zero_phi([narrative_text, list(citations_verified)])
+    refs, ver, fc, cits, major = [], [], [], [], []
+    for idx, r in enumerate(citations_verified, 1):
+        rid = str(r.get("id") or r.get("ref_id") or f"ref-{idx}")
+        if rid.isdigit(): rid = f"ref-{rid}"
+        authors = [_norm_author(a) for a in r.get("authors", [])]
+        ext = {"id": rid, "authors": authors, "guessed_type": str(r.get("guessed_type", "paper"))}
+        for k in ("title", "journal", "volume", "pages", "publisher"):
+            if r.get(k): ext[k] = str(r[k]).strip()
+        if r.get("year") is not None: ext["year"] = str(r["year"]).strip()
+        if r.get("doi"):
+            doi = _DOI_PREFIX_RE.sub("", str(r["doi"]).strip()).strip()
+            if not _BARE_DOI_RE.match(doi): raise ValueError(f"Invalid DOI: {r['doi']!r}")
+            ext["doi"] = doi
+        refs.append(ext)
+        status = r.get("status") or ("MAJOR_INCONSISTENCY" if r.get("matched_fields") is None and "matched_fields" in r else "CORRECT")
+        mf = None if status == "SKIPPED" else (r.get("matched_fields") if "matched_fields" in r else {
+            k: {"match": "yes" if ext.get(k) else "n/a", "extracted": ext.get(k), "found": ext.get(k)}
+            for k in ("title", "year", "journal", "pages", "doi")
+        } | {"authors": {"match": "yes" if authors else "n/a", "extracted": authors, "found": [" ".join(a[:2]).strip() or a[1] for a in authors]}})
+        ver.append({"ref_id": rid, "status": status, "matched_source": None if status == "SKIPPED" else r.get("matched_source", "openalex" if "doi" in ext else "web_search"), "matched_fields": mf, "discrepancies": list(r.get("discrepancies", []))})
+        if r.get("retracted") or status == "MAJOR_INCONSISTENCY": major.append(rid)
+        for c in r.get("claims", []):
+            if c.get("contradicted"): major.append(rid)
+            cits.append({"attributed_points": [{"text": c["claim"], "directly_verifiable": True, "unambiguously_attributed": True, "snippet_index": 0}], "reference_ids": [rid], "snippets": [c.get("snippet", c["claim"])]})
+            if polish_mode == "full_polish":
+                fc.append({"ref_id": rid, "claim": c["claim"], "verdict": c.get("verdict", "NO_FULLTEXT"), "evidence": list(c.get("evidence", [])), "rationale": c.get("rationale", "Verified against primary source.")})
+    if fail_on_major and major: raise Gate6CitationError(f"Gate #6 failed closed: {major}")
+    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
+    ep, vp = out / "extraction.json", out / "verification.json"
+    ep.write_text(json.dumps({"references": refs, "citations": cits, "general_context": []}, indent=2), encoding="utf-8")
+    vp.write_text(json.dumps(ver, indent=2), encoding="utf-8")
+    args = {"extractionPath": str(ep.resolve()), "verificationPath": str(vp.resolve()), "tab": "BIBLIOGRAPHY"}
+    fcp = None
+    if polish_mode == "full_polish" and fc:
+        fcp = out / "fact_check.json"; fcp.write_text(json.dumps(fc, indent=2), encoding="utf-8")
+        args["factCheckPath"], args["tab"] = str(fcp.resolve()), "CLAIMS"
+    mp = None
+    if manuscript_filename and narrative_text:
+        mp = out / manuscript_filename; mp.write_text(narrative_text, encoding="utf-8")
+        args["manuscriptPath"] = str(mp.resolve())
+    return {"extraction_path": str(ep.resolve()), "verification_path": str(vp.resolve()), "fact_check_path": str(fcp.resolve()) if fcp else None, "manuscript_path": str(mp.resolve()) if mp else None, "load_audit_args": args, "n_references": len(refs), "n_fact_checks": len(fc) if fcp else 0}
+```

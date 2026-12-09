@@ -192,3 +192,10 @@ Specialized subagents are defined in `agents/` (and optionally installed globall
     3. `assert_zero_phi_text`: Strict regex audit screening for patient identifiers (HN, Thai National ID, phone, DOB, honorific names).
     4. Mathematical flow reconciliation: Strict node count conservation for CONSORT 2025, PRISMA 2020 dual-stream, and STARD 2015.
   - **Execution Mode**: Runs both pytest suites (`tests/unit/test_all_figures_matrix.py`) and standalone figure generator matrices (`scripts/test_all_figures_matrix.py`), auditing artifact existence, byte sizes, vector conformance, and generating structured markdown audit reports.
+
+---
+
+## 6. Scientific Literature & Provenance-Verified Curation Adapters
+
+- **`medstat.reporting.citations`** (`src/medstat/reporting/citations.py`): Pure-Python Zero-PHI schema adapter exporting `extraction.json`, `verification.json`, and optional `fact_check.json` conforming to `scientific-literature`'s `citations_viewer_mcp` (`load_audit`). Capability-conditionally surfaced in Antigravity (`BIBLIOGRAPHY` tab for Standard mode, `CLAIMS` tab for Full Polish) with standalone parity in `skills/_shared/references/evidence-pipeline.md`.
+- **`medstat.meta.curation`** (`src/medstat/meta/curation.py`): Pure-Python provenance validator bridging `dataset-curator` / `paper-processing` study records (`ingest_curated_meta_studies`) and PRISMA 2020 conservation equations (`reconcile_prisma_counts`) into `medstat.meta` and `medstat.figures.flow.prisma_2020`, with standalone parity in Cloud Recipe 24 (`skills/shinystat-cloud/references/recipes/07-validation-samplesize-meta.md`) and progressive-disclosure protocol in `skills/_shared/references/literature-curation.md`.

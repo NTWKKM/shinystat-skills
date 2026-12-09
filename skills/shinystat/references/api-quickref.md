@@ -71,6 +71,8 @@ medstat.diagnostic.validation.recalibrate_prediction_model(y_true, p_pred, metho
 medstat.power.sample_size.calculate_riley_sample_size(n_parameters, prevalence, c_statistic=None, cox_snell_r2=None, nagelkerke_r2=None, shrinkage_target=0.9, intercept_margin=0.05, optimism_margin=0.05, mape_target=None) -> dict[str, Any]
 medstat.power.sample_size.calculate_diagnostic_auroc_sample_size(auroc_expected, auroc_null=0.5, prevalence=0.5, alpha=0.05, power=0.8, two_sided=True) -> dict[str, Any]
 medstat.meta.eggers_test(df_or_theta, se_or_effect_col=None, se_col=None) -> dict[str, Any]
+medstat.meta.curation.ingest_curated_meta_studies(records, endpoint_type='precomputed', effect_measure='OR', study_col='study', col_map=None, alpha=0.05, require_provenance=True, require_field_boxes=False) -> tuple[pd.DataFrame, dict[str, Any]]
+medstat.meta.curation.reconcile_prisma_counts(counts) -> dict[str, Any]
 medstat.figures.survival.plot_cif(cif_data, primary_label='Event of Interest', competing_label='Competing Event', show_naive_km=True, time_unit='Months', title='Cumulative Incidence Function Under Competing Risks', out_path='figures/cif_plot.png', target='docx', journal=None, canvas='manuscript', export_vector=True) -> FigureResult
 medstat.figures.roc.plot_time_dependent_roc(td_roc_data, mode='curves', title=None, out_path='figures/td_roc.png', target='docx', journal=None, canvas='manuscript', export_vector=True) -> FigureResult
 medstat.figures.roc.plot_reclassification(reclass_data=None, p_old=None, p_new=None, y_true=None, thresholds=None, title='Risk Reclassification (Baseline vs Updated Model)', out_path='figures/reclassification.png', target='docx', journal=None, canvas='manuscript', export_vector=True) -> FigureResult
@@ -114,6 +116,8 @@ medstat.reporting.provenance.AnalysisLineage.mark_answered(node_id, headline) ->
 medstat.reporting.provenance.AnalysisLineage.violations() -> list[str]
 medstat.reporting.provenance.AnalysisLineage.summary_lines() -> list[str]
 medstat.reporting.provenance.add_reproducibility_appendix(doc) -> ReportDocument
+medstat.reporting.citations.build_citations_viewer_payloads(citations_verified, narrative_text='', polish_mode='standard', fail_on_major=True) -> dict[str, Any]
+medstat.reporting.citations.export_citations_viewer_audit(citations_verified, out_dir, narrative_text='', polish_mode='standard', manuscript_filename='manuscript.md', fail_on_major=True) -> dict[str, Any]
 ```
 
 ## Return shapes

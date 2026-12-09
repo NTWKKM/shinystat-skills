@@ -1309,4 +1309,268 @@ def run_meta_analysis(
         "leave_one_out": leave_one_out,
         "warnings": warnings_out,
     }
+
+
+class ProvenanceValidationError(ValueError):
+    """Raised when curated literature records fail provenance or PRISMA reconciliation."""
+
+
+import re
+
+_CURATION_ID_COL_RE = re.compile(
+    r"^(?:hn|patient_?id|patient_?name|mrn|national_?id|citizen_?id|phone|dob|date_of_birth)$",
+    re.IGNORECASE,
+)
+_CURATION_PHI_RE = re.compile(
+    r"(?:\bHN\s*[:#-]?\s*\d{4,}|\b\d{13}\b|\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b|"
+    r"\b(?:DOB|Date of Birth)\s*[:=]\s*\S+|\b(?:Mr\.|Mrs\.|Ms\.|Dr\.|Khun)\s+[A-Z][a-z]+)"
+)
+_CURATION_RATIO_MEASURES = frozenset({"OR", "RR", "HR", "IRR", "SHR", "DOR"})
+_CURATION_ALIAS_TO_FAMILY = {
+    "OR": "OR", "ODDS_RATIO": "OR", "RR": "RR", "RISK_RATIO": "RR", "RELATIVE_RISK": "RR",
+    "HR": "HR", "HAZARD_RATIO": "HR", "IRR": "IRR", "SHR": "SHR", "DOR": "DOR",
+    "RD": "RD", "RISK_DIFFERENCE": "RD", "MD": "MD", "WMD": "MD", "MEAN_DIFFERENCE": "MD",
+    "SMD": "SMD", "HEDGES_G": "SMD", "COHENS_D": "SMD",
+}
+
+
+def _curation_resolve_effect_measure(label):
+    key = "_".join(str(label or "").strip().upper().replace("-", " ").split())
+    if key in _CURATION_ALIAS_TO_FAMILY:
+        return _CURATION_ALIAS_TO_FAMILY[key], False
+    for prefix in ("LOG_", "LN_", "LOG", "LN"):
+        if key.startswith(prefix) and key[len(prefix):] in _CURATION_ALIAS_TO_FAMILY:
+            return _CURATION_ALIAS_TO_FAMILY[key[len(prefix):]], True
+    return None, False
+
+
+def _curation_collect_strings(obj, out):
+    if isinstance(obj, str):
+        if obj.strip():
+            out.append(obj)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _curation_collect_strings(v, out)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _curation_collect_strings(item, out)
+
+
+def _curation_validate_prov(rec, s_label, req_fields, require_field_boxes):
+    prov = rec.get("provenance")
+    if not isinstance(prov, dict):
+        raise ProvenanceValidationError(f"Study {s_label!r} is missing a 'provenance' mapping.")
+    pid = str(prov.get("paper_id", "")).strip()
+    if not pid:
+        raise ProvenanceValidationError(f"Study {s_label!r} provenance requires non-empty 'paper_id'.")
+    if not (str(prov.get("file_path", "")).strip() or str(prov.get("source_type", "")).strip()):
+        raise ProvenanceValidationError(f"Study {s_label!r} provenance requires 'file_path' or 'source_type'.")
+    if require_field_boxes:
+        fields_prov = prov.get("fields")
+        if not isinstance(fields_prov, dict):
+            raise ProvenanceValidationError(f"Study {s_label!r} provenance requires 'fields' mapping.")
+        for fn in req_fields:
+            fe = fields_prov.get(fn)
+            if not isinstance(fe, dict) or not str(fe.get("target_text", "")).strip():
+                raise ProvenanceValidationError(f"Study {s_label!r} provenance.fields[{fn!r}] requires 'target_text'.")
+            if not fe.get("_cell_coords"):
+                box = fe.get("box")
+                if not isinstance(box, dict):
+                    raise ProvenanceValidationError(f"Study {s_label!r} field {fn!r} requires normalized [0, 1] 'box'.")
+                for c in ("x", "y", "width", "height"):
+                    v = box.get(c)
+                    if not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not (0.0 <= float(v) <= 1.0):
+                        raise ProvenanceValidationError(f"Study {s_label!r} field {fn!r} box.{c} outside [0, 1].")
+                if float(box["width"]) <= 0.0 or float(box["height"]) <= 0.0:
+                    raise ProvenanceValidationError(f"Study {s_label!r} field {fn!r} box width/height must be > 0.")
+    return pid
+
+
+def ingest_curated_meta_studies(
+    records,
+    *,
+    endpoint_type="precomputed",
+    effect_measure="OR",
+    study_col="study",
+    col_map=None,
+    alpha=0.05,
+    require_provenance=True,
+    require_field_boxes=False,
+):
+    """Validate curated literature records (Zero-PHI + provenance) and return (meta_df, summary)."""
+    import json
+    from pathlib import Path
+
+    if endpoint_type not in ("binary_2x2", "continuous", "precomputed"):
+        raise ValueError(f"Unsupported endpoint_type: {endpoint_type!r}")
+    if not (0.0 < alpha < 1.0):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha!r}")
+    family, is_log_input = _curation_resolve_effect_measure(effect_measure)
+    if family is None:
+        raise EffectScaleError(f"Unrecognised effect_measure: {effect_measure!r}")
+
+    raw = json.loads(Path(records).read_text(encoding="utf-8")) if isinstance(records, (str, Path)) else records
+    if isinstance(raw, dict):
+        for k in ("records", "studies", "answer"):
+            if isinstance(raw.get(k), list):
+                raw = raw[k]
+                break
+        else:
+            raise ProvenanceValidationError("Curated records dict must contain 'records', 'studies', or 'answer'.")
+    if not isinstance(raw, (list, tuple)) or len(raw) == 0:
+        raise ProvenanceValidationError("Curated records list is empty.")
+
+    all_keys = {str(k) for rec in raw if isinstance(rec, dict) for k in rec.keys()}
+    id_cols = sorted(k for k in all_keys if _CURATION_ID_COL_RE.match(k))
+    if id_cols:
+        raise ValueError(f"Patient-level identifier column(s) detected: {id_cols}")
+    all_strs = []
+    _curation_collect_strings(list(raw), all_strs)
+    if any(_CURATION_PHI_RE.search(s) for s in all_strs):
+        raise ValueError("Zero-PHI violation detected in curated literature records.")
+
+    cmap = dict(col_map or {})
+    col = lambda k: cmap.get(k, k)
+    study_key = col(study_col)
+    paper_ids = []
+
+    def _f(rec, k, sl):
+        v = rec.get(k)
+        if v is None or isinstance(v, bool):
+            raise ProvenanceValidationError(f"Study {sl!r} missing {k!r}.")
+        fv = float(v)
+        if not math.isfinite(fv):
+            raise ProvenanceValidationError(f"Study {sl!r} field {k!r} is non-finite.")
+        return fv
+
+    def _i(rec, k, sl):
+        fv = _f(rec, k, sl)
+        if not fv.is_integer():
+            raise ProvenanceValidationError(f"Study {sl!r} field {k!r} must be an integer.")
+        return int(fv)
+
+    if endpoint_type == "binary_2x2":
+        if family not in ("OR", "RR", "RD"):
+            raise EffectScaleError(f"binary_2x2 requires OR, RR, or RD; got {effect_measure!r}")
+        req = [col("events_t"), col("n_t"), col("events_c"), col("n_c")]
+        rows = []
+        for idx, rec in enumerate(raw):
+            sl = str(rec.get(study_key, "")).strip() or f"study_{idx + 1}"
+            pid = _curation_validate_prov(rec, sl, req, require_field_boxes) if require_provenance else str((rec.get("provenance") or {}).get("paper_id", sl))
+            et, nt, ec, nc = _i(rec, req[0], sl), _i(rec, req[1], sl), _i(rec, req[2], sl), _i(rec, req[3], sl)
+            if nt < 1 or nc < 1 or not (0 <= et <= nt) or not (0 <= ec <= nc):
+                raise ProvenanceValidationError(f"Study {sl!r} invalid 2x2 counts.")
+            rows.append({study_col: sl, "events_t": et, "n_t": nt, "events_c": ec, "n_c": nc})
+            paper_ids.append(pid)
+        meta_df = compute_binary_effect_sizes(pd.DataFrame(rows), "events_t", "n_t", "events_c", "n_c", study_col, effect_measure=family)
+        meta_df["paper_id"] = paper_ids
+    elif endpoint_type == "continuous":
+        if family not in ("MD", "SMD"):
+            raise EffectScaleError(f"continuous requires MD or SMD; got {effect_measure!r}")
+        req = [col("mean_t"), col("sd_t"), col("n_t"), col("mean_c"), col("sd_c"), col("n_c")]
+        rows = []
+        for idx, rec in enumerate(raw):
+            sl = str(rec.get(study_key, "")).strip() or f"study_{idx + 1}"
+            pid = _curation_validate_prov(rec, sl, req, require_field_boxes) if require_provenance else str((rec.get("provenance") or {}).get("paper_id", sl))
+            mt, sdt, nt = _f(rec, req[0], sl), _f(rec, req[1], sl), _i(rec, req[2], sl)
+            mc, sdc, nc = _f(rec, req[3], sl), _f(rec, req[4], sl), _i(rec, req[5], sl)
+            if nt < 2 or nc < 2 or sdt <= 0.0 or sdc <= 0.0:
+                raise ProvenanceValidationError(f"Study {sl!r} invalid continuous inputs.")
+            rows.append({study_col: sl, "mean_t": mt, "sd_t": sdt, "n_t": nt, "mean_c": mc, "sd_c": sdc, "n_c": nc})
+            paper_ids.append(pid)
+        meta_df = compute_continuous_effect_sizes(pd.DataFrame(rows), "mean_t", "sd_t", "n_t", "mean_c", "sd_c", "n_c", study_col, effect_measure=family)
+        meta_df["paper_id"] = paper_ids
+    else:
+        z_crit = float(stats.norm.ppf(1.0 - alpha / 2.0))
+        eff_k, se_k, lo_k, hi_k = col("effect"), col("se"), col("ci_lower"), col("ci_upper")
+        rows = []
+        for idx, rec in enumerate(raw):
+            sl = str(rec.get(study_key, "")).strip() or f"study_{idx + 1}"
+            has_se = rec.get(se_k) is not None
+            req = [eff_k, se_k] if has_se else [eff_k, lo_k, hi_k]
+            pid = _curation_validate_prov(rec, sl, req, require_field_boxes) if require_provenance else str((rec.get("provenance") or {}).get("paper_id", sl))
+            eff = _f(rec, eff_k, sl)
+            is_ratio = family in _CURATION_RATIO_MEASURES and not is_log_input
+            if has_se:
+                se = _f(rec, se_k, sl)
+                if se <= 0.0 or (is_ratio and eff <= 0.0):
+                    raise ProvenanceValidationError(f"Study {sl!r} invalid precomputed effect/se.")
+                yi = math.log(eff) if is_ratio else eff
+            else:
+                lo, hi = _f(rec, lo_k, sl), _f(rec, hi_k, sl)
+                if not (lo <= eff <= hi) or hi <= lo or (is_ratio and lo <= 0.0):
+                    raise ProvenanceValidationError(f"Study {sl!r} invalid CI ({lo}, {hi}) for effect={eff}.")
+                if is_ratio:
+                    yi, log_lo, log_hi = math.log(eff), math.log(lo), math.log(hi)
+                    se = (log_hi - log_lo) / (2.0 * z_crit)
+                    if abs(yi - 0.5 * (log_lo + log_hi)) > max(0.05, 0.15 * (log_hi - log_lo)):
+                        raise ProvenanceValidationError(f"Study {sl!r} log-CI inconsistent with effect={eff}.")
+                else:
+                    yi, se = eff, (hi - lo) / (2.0 * z_crit)
+            rows.append({"study": sl, "log_effect": float(yi), "se": float(se), "var": float(se**2), "effect": float(np.exp(yi)) if family in _CURATION_RATIO_MEASURES else float(yi), "effect_measure": family, "paper_id": pid})
+            paper_ids.append(pid)
+        meta_df = pd.DataFrame(rows)
+
+    return meta_df, {
+        "n_records": int(len(meta_df)),
+        "distinct_papers": int(len(set(paper_ids))),
+        "effect_measure": family,
+        "provenance_verified": bool(require_provenance),
+        "field_boxes_verified": bool(require_provenance and require_field_boxes),
+    }
+
+
+def reconcile_prisma_counts(counts):
+    """Validate PRISMA 2020 conservation equations and return normalized kwargs."""
+    def _ni(m, k, default=None):
+        v = m.get(k, default)
+        if v is None or isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ProvenanceValidationError(f"PRISMA count {k!r} must be a non-negative integer.")
+        return v
+
+    def _nd(m, k, default=None):
+        v = m.get(k, default)
+        if not isinstance(v, dict):
+            raise ProvenanceValidationError(f"PRISMA field {k!r} must be a dict[str, int].")
+        return {str(dk): _ni(v, dk) for dk in v}
+
+    databases = _nd(counts, "databases")
+    registers = _nd(counts, "registers", {})
+    removed_duplicates = _ni(counts, "removed_duplicates")
+    removed_automation = _ni(counts, "removed_automation", 0)
+    removed_other = _ni(counts, "removed_other", 0)
+    screened_excluded = _ni(counts, "screened_excluded")
+    not_retrieved = _ni(counts, "not_retrieved")
+    fulltext_excluded = _nd(counts, "fulltext_excluded")
+    included_studies = _ni(counts, "included_studies")
+    included_reports = _ni(counts, "included_reports")
+
+    screened = sum(databases.values()) + sum(registers.values()) - (removed_duplicates + removed_automation + removed_other)
+    if screened < 0 or ("screened" in counts and counts["screened"] != screened):
+        raise ProvenanceValidationError(f"PRISMA screened conservation failed (expected {screened}).")
+    sought = screened - screened_excluded
+    if sought < 0 or ("sought" in counts and counts["sought"] != sought):
+        raise ProvenanceValidationError(f"PRISMA sought conservation failed (expected {sought}).")
+    assessed = sought - not_retrieved
+    if assessed < 0 or ("assessed" in counts and counts["assessed"] != assessed):
+        raise ProvenanceValidationError(f"PRISMA assessed conservation failed (expected {assessed}).")
+    if assessed - sum(fulltext_excluded.values()) != included_reports:
+        raise ProvenanceValidationError(f"PRISMA eligibility conservation failed: assessed ({assessed}) - excluded ({sum(fulltext_excluded.values())}) != {included_reports}.")
+    if not (0 < included_studies <= included_reports):
+        raise ProvenanceValidationError(f"PRISMA inclusion invariant failed: 0 < {included_studies} <= {included_reports}.")
+    other = None
+    if counts.get("other") is not None:
+        o = counts["other"]
+        osrc, onr, ofe = _nd(o, "sources"), _ni(o, "not_retrieved"), _nd(o, "fulltext_excluded")
+        oass = sum(osrc.values()) - onr
+        if oass < 0 or oass - sum(ofe.values()) < 0:
+            raise ProvenanceValidationError("PRISMA other-methods stream conservation failed.")
+        other = {"sources": osrc, "not_retrieved": onr, "fulltext_excluded": ofe}
+    return {
+        "databases": databases, "registers": registers, "removed_duplicates": removed_duplicates,
+        "removed_automation": removed_automation, "removed_other": removed_other,
+        "screened_excluded": screened_excluded, "not_retrieved": not_retrieved,
+        "fulltext_excluded": fulltext_excluded, "included_studies": included_studies,
+        "included_reports": included_reports, "other": other,
+    }
 ```

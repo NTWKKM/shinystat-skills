@@ -2,6 +2,11 @@
 Publication Reporting, Table 1, and Narrative Generation Module.
 """
 
+from medstat.reporting.citations import (
+    Gate6CitationError,
+    build_citations_viewer_payloads,
+    export_citations_viewer_audit,
+)
 from medstat.reporting.integrity import (
     IntegrityReport,
     verify_report_integrity,
@@ -122,4 +127,7 @@ __all__ = [
     "hash_dataframe",
     "hash_plan",
     "plan_delta",
+    "Gate6CitationError",
+    "build_citations_viewer_payloads",
+    "export_citations_viewer_audit",
 ]

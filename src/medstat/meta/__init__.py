@@ -8,6 +8,11 @@ from medstat.meta.bias import (
     eggers_test,
     run_publication_bias_tests,
 )
+from medstat.meta.curation import (
+    ProvenanceValidationError,
+    ingest_curated_meta_studies,
+    reconcile_prisma_counts,
+)
 from medstat.meta.forest import create_forest_plot, generate_forest_data
 from medstat.meta.models import (
     compute_binary_effect_sizes,
@@ -25,4 +30,7 @@ __all__ = [
     "beggs_test",
     "run_publication_bias_tests",
     "create_funnel_plot",
+    "ProvenanceValidationError",
+    "ingest_curated_meta_studies",
+    "reconcile_prisma_counts",
 ]

@@ -180,6 +180,7 @@ Polish Grilling Gate #6 Activation & Routing
 - **Non-Linear Continuous Predictors**: Fit Harrell Restricted Cubic Splines (local API: `fit_logistic_rcs`, `fit_cox_rcs`; cloud recipe: `fit_rcs_spline_model` in Recipe 22) and report both `p_overall` and `p_nonlinearity`.
 - **Clustered / Multi-Center Cohorts**: Compute cluster intraclass correlation ($\text{ICC}_{\text{cluster}}$) and Design Effect ($\text{DEFF} = 1 + (\bar{m} - 1)\text{ICC}$); fit GEE with robust sandwich standard errors or mixed-effects models (local API and cloud recipe: `fit_gee` in Recipe 23).
 - **Systematic Synthesis & Meta-Analysis**: An undeclared effect scale (log ratio vs raw difference) is a Gate #1 question; `run_meta_analysis` raises `EffectScaleError` without it. Run inverse-variance Fixed-Effects and DerSimonian-Laird Random-Effects meta-analysis (`run_meta_analysis` / Recipe 24), reporting Cochran's $Q$, Higgins' $I^2$, $\hat{\tau}^2$, and the 95% prediction interval.
+  - For multi-paper PDF/supplement extraction and PRISMA 2020 count reconciliation prior to pooling, follow [literature-curation.md](literature-curation.md) (`ingest_curated_meta_studies` + `reconcile_prisma_counts`).
 
 ---
 ## 3. Reporting & Publication Standards

@@ -2493,3 +2493,23 @@ A 25-run live-agent evaluation campaign (`S01a`–`S16` via `shinystat`, `C01a`�
 
 - Multi-estimand and Full-Polish runs reliably halt at Gate `#5` / `#5d` unless explicitly authorized as non-interactive.
 - Local and cloud integrity verifiers stay in parity on `"95% CIs"`, named method citations, and extreme floating-point ORs, while single-predictor `check_separation` and binary `MICEImputer` work natively in `medstat`.
+
+
+---
+
+## ADR 89: Capability-Conditional Scientific Literature Integration, Citations Viewer Audit Adapter, and Provenance-Verified Meta-Analysis Curation
+
+### Context
+
+Antigravity's `scientific-literature` plugin (v1.1.0, Apache-2.0) provides high-value clinical research capabilities — polite rate-limited `uv` CLI wrappers (PubMed, ClinicalTrials.gov, OpenAlex, EuropePMC, openFDA), full-text PDF/supplement decomposition (`paper-finder`, `paper-processing`, `dataset-curator`), and interactive sidecar viewers (`citations_viewer_mcp`, `dataset_viewer`). However, `shinystat` (local CLI/IDE) and `shinystat-cloud` (hosted sandboxes) must remain 100% portable when the plugin is absent, preserve Zero-PHI outbound and artifact boundaries, avoid fragmenting the consolidated single-turn Grilling Gate with optional API-key prompts, and maintain engine-to-recipe parity without vendoring external scripts or exceeding skill byte/line budgets.
+
+### Decision
+
+1. **Pure-Python Citations Viewer Adapter (`medstat.reporting.citations`)**: Added `build_citations_viewer_payloads` and `export_citations_viewer_audit` (plus a standalone Cloud parity helper in `skills/_shared/references/evidence-pipeline.md`) emitting Zero-PHI, schema-valid `extraction.json`, `verification.json`, and optional `fact_check.json` payloads. Standard mode (`#5c`) emits bibliography-only audits (`tab="BIBLIOGRAPHY"`), while Full Polish (`#5c` / Gate `#6`) adds claim entailment (`tab="CLAIMS"`). Major inconsistencies, retractions, or contradicted claims fail closed (`Gate6CitationError`).
+2. **Provenance-Verified Meta-Analysis & PRISMA Bridge (`medstat.meta.curation`)**: Added `ingest_curated_meta_studies` and `reconcile_prisma_counts` (with standalone Cloud parity in Recipe 24 of `07-validation-samplesize-meta.md` and progressive-disclosure guidance in `skills/_shared/references/literature-curation.md`) enforcing Zero-PHI, `scan_identifier_columns`, non-empty `provenance`, optional `[0, 1]` bounding boxes, fail-closed numeric/CI consistency, `distinct_papers` tracking for Egger's test, and PRISMA 2020 conservation equations.
+3. **3-Tier Clinical Routing & Non-Blocking Hygiene**: Upgraded `evidence-pipeline.md` and `subagent-protocol.md` to route Tier 1 clinical queries through `scientific-literature` `uv` CLIs when present, Tier 2 through connected MCPs (`medical-terminology`), and Tier 3 through `search_web`/offline provenance, while mandating keyless non-blocking execution and `<artifact_dir>`-scoped outputs (keeping user git worktrees clean of `.licenses/`).
+
+### Consequences
+
+- Both `shinystat` and `shinystat-cloud` gain interactive Antigravity sidecar citation and dataset curation workflows when `scientific-literature` is installed while remaining zero-dependency-added and 100% functional offline or in hosted sandboxes.
+- `tests/unit/test_scientific_literature_adapters.py`, `tests/unit/test_shinystat_skill.py`, and `tests/unit/test_shinystat_cloud.py` verify JSON schema conformance, Zero-PHI fail-closed enforcement, engine-to-cloud parity, and skill byte/line budgets.

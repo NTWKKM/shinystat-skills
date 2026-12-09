@@ -241,7 +241,7 @@ def test_shinystat_cloud_canonical_skill_exists_and_valid():
         text = pack_file.read_text(encoding="utf-8")
         for match in md_link_pattern.finditer(text):
             target = match.group(2).strip()
-            if target.startswith(("http://", "https://", "mailto:")):
+            if target.startswith(("http://", "https://", "mailto:", "sidecar://")):
                 continue
             target_clean = target.split()[0]
             if target_clean.startswith("#"):
@@ -290,7 +290,7 @@ def test_shinystat_local_skill_markdown_links_resolve():
         text = md_file.read_text(encoding="utf-8")
         for match in md_link_pattern.finditer(text):
             target = match.group(2).strip()
-            if target.startswith(("http://", "https://", "mailto:")):
+            if target.startswith(("http://", "https://", "mailto:", "sidecar://")):
                 continue
             target_clean = target.split()[0]
             if target_clean.startswith("#"):
