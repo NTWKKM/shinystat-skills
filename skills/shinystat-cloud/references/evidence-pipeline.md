@@ -77,6 +77,7 @@ When `<appDataDir>/mcp/scientific-literature_citations_viewer_mcp/load_audit.jso
 - **Gate `#5c` Full Publication Polish (Gate #6)**: Retrieve OA full text (`get_full_text_pmc` / `europepmc_api.py` / `paper-finder`) for checkable Discussion claims, verify entailment, export `extraction.json` + `verification.json` + `fact_check.json` (`polish_mode="full_polish"`), call `load_audit(..., factCheckPath=..., tab="CLAIMS")`, and append `🔎 [Citations Viewer](sidecar://scientific-literature/citations_viewer/ui.html)`.
 - **Local Engine (`shinystat`)**: Call `medstat.reporting.citations.export_citations_viewer_audit(citations_verified, out_dir, narrative_text=..., polish_mode=...)`.
 - **Cloud Sandbox Parity (`shinystat-cloud`)**: Standalone pure-Python helper matching `medstat.reporting.citations`:
+- **When `scientific-literature` Is Absent in Antigravity (Non-Blocking Tip)**: Complete the analysis and report normally via Tier 2/3 (`search_web` / `ReportDocument`) without pausing; at the end of the final reply (only when citations or Gate #6 ran), optionally call `search_marketplace(queries=["scientific-literature"])` to surface a 1-line tip/install card for PubMed/ClinicalTrials.gov/OpenAlex CLIs and the interactive **Citations Viewer**.
 
 ```python
 import json, re

@@ -72,6 +72,7 @@ When `<appDataDir>/mcp/scientific-literature_dataset_viewer/open_run.json` is pr
 2. Once `curated_studies.json` is written to `<artifact_dir>/curated_studies.json` and passes `ingest_curated_meta_studies`, call `scientific-literature_dataset_viewer:update_run(status="ready", dataFile="<artifact_dir>/curated_studies.json")`.
 3. Include the clickable sidecar pill in the final reply:
    `[Curated Dataset Viewer](sidecar://scientific-literature/curated_dataset_viewer/ui.html)` (emitted verbatim in chat).
+4. **When `scientific-literature` Is Absent in Antigravity (Non-Blocking Tip)**: Complete curation and pooling normally using local files/tables without pausing; at the end of the final reply, optionally call `search_marketplace(queries=["scientific-literature"])` to surface a 1-line tip/install card for `paper-finder`, `paper-processing`, and the **Curated Dataset Viewer**.
 
 ---
 
