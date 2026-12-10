@@ -2513,3 +2513,23 @@ Antigravity's `scientific-literature` plugin (v1.1.0, Apache-2.0) provides high-
 
 - Both `shinystat` and `shinystat-cloud` gain interactive Antigravity sidecar citation and dataset curation workflows when `scientific-literature` is installed while remaining zero-dependency-added and 100% functional offline or in hosted sandboxes.
 - `tests/unit/test_scientific_literature_adapters.py`, `tests/unit/test_shinystat_skill.py`, and `tests/unit/test_shinystat_cloud.py` verify JSON schema conformance, Zero-PHI fail-closed enforcement, engine-to-cloud parity, and skill byte/line budgets.
+
+
+---
+
+## ADR 90: Universal Scientific Literature Suite & Full Dataset-Curator Routing Across Search, Verification, Extraction, and Referencing
+
+### Context
+
+ADR 89 wired five core clinical database CLIs and both Antigravity sidecar viewers into `evidence-pipeline.md` and `literature-curation.md`, but scoped `literature-curation.md` primarily to Meta-Analysis (Pillar 3 / Recipe 24) and left several installed `scientific-literature` capabilities undocumented in `shinystat`'s routing (preprint search via `literature-search-biorxiv` and `literature-search-arxiv`, ontology mappers `map-ncbi-taxonomy` and `map-uberon`, automated `citation-checker` CLI verification, full `/dataset-curator` verification & multi-paper scaling rules, and strict bare/relative MCP path conventions for `citations_viewer_mcp` and `dataset_viewer`).
+
+### Decision
+
+1. **Universal All-Pillar Literature Routing (`evidence-pipeline.md`, `SKILL.md`, `decision-heuristics.md`, `subagent-protocol.md`)**: Expanded Tier 1 routing so that *any* `shinystat` or `shinystat-cloud` operation involving literature **searching**, **citation/claim verification**, **reference data extraction**, or **external referencing** (Discussion benchmarks, Methods/Guideline citations, Sample-Size priors, Biomarker cutpoints, Meta-Analysis/PRISMA, Manuscript Audits) routes all-in through the complete `scientific-literature` plugin suite when installed (`literature-search-openalex`, `pubmed-database`, `clinical-trials-database`, `literature-search-europepmc`, `openfda-database`, `literature-search-biorxiv`, `literature-search-arxiv`, `map-ncbi-taxonomy`, `map-uberon`, `citation-checker`, `citation-check-viewer`, `paper-finder`, `paper-processing`, `/dataset-curator`, and both MCP sidecar viewers), while preserving Gate `#5c` Standard Mode's zero-unsolicited-references invariant and Tier 2/3 offline/cloud fallbacks.
+2. **Full `/dataset-curator` Protocol (`literature-curation.md`)**: Upgraded `literature-curation.md` to cover universal reference/PDF data extraction (not only Meta-Analysis), documenting strict Zero-Mock, `NO EXTRACTION WITHOUT LOCAL FILES`, `No Abstract-Only Extraction`, per-paper `downloads/<paper_id>/logs.json`, `paper_manifest.json` inspection, dual verbatim + normalized `provenance` with `verify_provenance.py` (`<= 10` docs & `<= 100` pages auto-verified with a 2-repair-round cap; larger runs lightweight first pass + opt-in disclaimer), and `> 3`-paper subagent scaling (1:1 or 2–5 paper mini-batches, 5–15 concurrent cap, shared `curation_instructions.txt`, deterministic Python merge).
+3. **Strict MCP Path Contract**: Documented bare artifact filenames and workspace-relative POSIX paths (rejecting absolute paths, `~`, and `..`) across both `scientific-literature_citations_viewer_mcp` (`load_audit`, `get_state`) and `scientific-literature_dataset_viewer` (`open_run`, `update_run`, `get_progress`, `set_view`, `get_state`, `clear_run`).
+
+### Consequences
+
+- Both `shinystat` and `shinystat-cloud` (within their respective 16,500-byte and 22,000-byte `SKILL.md` budgets) consistently use the full `scientific-literature` + `/dataset-curator` stack whenever searching, verifying, extracting, or citing references without breaking Standard Mode or offline/cloud portability.
+- `tests/unit/test_scientific_literature_adapters.py` asserts full skill/CLI coverage, `/dataset-curator` verification & scaling contracts, MCP relative/bare path rules, and synced mirrors across `shinystat` and `shinystat-cloud`.

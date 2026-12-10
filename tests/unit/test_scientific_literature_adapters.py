@@ -363,3 +363,77 @@ def test_cloud_parity_citations_and_curation(tmp_path: Path):
         "included_reports": 10,
     }
     assert reconcile_prisma_counts(counts) == ns_meta["reconcile_prisma_counts"](counts)
+
+
+def test_universal_scientific_literature_and_dataset_curator_skill_contracts():
+    """ADR 90: Verify all-in scientific-literature + /dataset-curator routing across shared refs & SKILL.md."""
+    ep = (REPO_ROOT / "skills/_shared/references/evidence-pipeline.md").read_text(encoding="utf-8")
+    lc = (REPO_ROOT / "skills/_shared/references/literature-curation.md").read_text(encoding="utf-8")
+    sp = (REPO_ROOT / "skills/_shared/references/subagent-protocol.md").read_text(encoding="utf-8")
+    dh = (REPO_ROOT / "skills/_shared/references/decision-heuristics.md").read_text(encoding="utf-8")
+    local_skill = (REPO_ROOT / "skills/shinystat/SKILL.md").read_text(encoding="utf-8")
+    cloud_skill = (REPO_ROOT / "skills/shinystat-cloud/SKILL.md").read_text(encoding="utf-8")
+
+    # 1. Full scientific-literature search, ontology, verification, extraction & viewer suite in evidence-pipeline.md
+    for token in (
+        "literature-search-openalex",
+        "pubmed-database",
+        "clinical-trials-database",
+        "literature-search-europepmc",
+        "openfda-database",
+        "literature-search-biorxiv",
+        "literature-search-arxiv",
+        "map-ncbi-taxonomy",
+        "map-uberon",
+        "citation-checker",
+        "check_existence.py",
+        "check_claims_against_fulltext_pdf.py",
+        "citation-check-viewer",
+        "/dataset-curator",
+        "paper-finder",
+        "paper-processing",
+        "verify_provenance.py",
+        "scientific-literature_dataset_viewer",
+        "bare filenames",
+        "Zero Unsolicited References",
+    ):
+        assert token in ep, f"evidence-pipeline.md missing required ADR 90 token: {token}"
+
+    # 2. Full /dataset-curator invariants, verification, scaling & MCP path contract in literature-curation.md
+    for token in (
+        "literature-search-openalex",
+        "pubmed-database",
+        "clinical-trials-database",
+        "literature-search-europepmc",
+        "openfda-database",
+        "literature-search-biorxiv",
+        "literature-search-arxiv",
+        "map-ncbi-taxonomy",
+        "map-uberon",
+        "NO EXTRACTION WITHOUT LOCAL FILES",
+        "No Abstract-Only Extraction",
+        "paper_manifest.json",
+        "data/downloads/<paper_id>/logs.json",
+        "verify_provenance.py",
+        "<= 10` Documents AND `<= 100` Total Pages",
+        "> 3 Papers",
+        "curation_instructions.txt",
+        "NEVER pass absolute paths",
+        "open_run",
+        "update_run",
+        "get_progress",
+        "set_view",
+        "get_state",
+        "clear_run",
+    ):
+        assert token in lc, f"literature-curation.md missing required ADR 90 token: {token}"
+
+    # 3. Subagent protocol, decision heuristics, and both SKILL.md files route to full suite + dataset-curator
+    for token in ("literature-search-biorxiv", "literature-search-arxiv", "citation-checker", "/dataset-curator", "verify_provenance.py"):
+        assert token in sp, f"subagent-protocol.md missing required ADR 90 token: {token}"
+    assert "/dataset-curator" in dh and "bioRxiv/medRxiv" in dh
+    for label, skill_text in (("shinystat", local_skill), ("shinystat-cloud", cloud_skill)):
+        assert "scientific-literature" in skill_text, f"{label} SKILL.md missing scientific-literature routing"
+        assert "dataset-curator" in skill_text, f"{label} SKILL.md missing dataset-curator routing"
+        assert "references/literature-curation.md" in skill_text, f"{label} SKILL.md missing literature-curation.md link"
+        assert "references/evidence-pipeline.md" in skill_text, f"{label} SKILL.md missing evidence-pipeline.md link"

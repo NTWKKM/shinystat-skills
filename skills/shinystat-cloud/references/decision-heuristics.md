@@ -165,22 +165,22 @@ Determining Required Sample Size for Multivariable Prediction Model Development
 ├── Model Strength Input: C-statistic, Cox-Snell R2, or Nagelkerke R2
 └── Required Sample Size = max(N1, N2, N3, N4) with binding criterion explicitly reported (Recipe 20)
 ```
-### J. Polish Grilling Gate & Evidence Grounding Decision Tree
-For full verification rules, source-appropriate metadata requirements, provenance signals, and superscript citation formatting, read the single source of truth at [evidence-pipeline.md](evidence-pipeline.md):
+### J. Universal Literature Search, Verification, Extraction & Polish Grilling Gate Decision Tree
+For full all-in `scientific-literature` routing (PubMed, ClinicalTrials.gov, OpenAlex, EuropePMC, openFDA, bioRxiv/medRxiv, arXiv, taxonomy/UBERON mappers, `citation-checker`, `citations_viewer_mcp`) and superscript citation formatting, read [evidence-pipeline.md](evidence-pipeline.md); whenever extracting structured numbers, trial metrics, or empirical benchmarks from papers/PDFs/supplements (in any Pillar), follow [literature-curation.md](literature-curation.md) (`/dataset-curator`, `paper-finder`, `paper-processing`, `verify_provenance.py`, `dataset_viewer` MCP):
 ```
-Polish Grilling Gate #6 Activation & Routing
-├── User prompt explicitly requests literature evidence (e.g. "หาหลักฐานมาประกอบ", "find evidence")
-│   └── Auto-activate Gate #6 Full Polish (evidence-pipeline.md Steps 1–4, including Step 2B exploratory enrichment)
+Universal Literature & Polish Grilling Gate #6 Routing
+├── Any task searching literature, auditing references, extracting paper data, or explicitly requesting evidence ("หาหลักฐานมาประกอบ", "find evidence")
+│   └── Route all-in via scientific-literature suite (evidence-pipeline.md Steps 1–5 + literature-curation.md /dataset-curator when extracting reference data)
 └── Polish preference omitted in prompt ──▶ Gate #5c Alignment Inquiry:
-    ├── (Standard) Skip Polish (User-Scoped References) ──▶ Verify only user-provided sources via evidence-pipeline.md Step 2A (omit References section if none provided)
-    └── (Optional) Full Publication Polish ──▶ Execute full evidence-pipeline.md Steps 1–4 including Step 2B exploratory literature enrichment
+    ├── (Standard) Skip Polish (User-Scoped References) ──▶ Verify only user-provided sources via evidence-pipeline.md Step 2A (+ literature-curation.md if extracting from user papers; omit References section if none provided)
+    └── (Optional) Full Publication Polish ──▶ Execute full evidence-pipeline.md Steps 1–5 including Step 2B exploratory search, /dataset-curator benchmark extraction & claim entailment
 ```
 ### K. Ordinal Regression, Restricted Cubic Splines, Clustered GEE & Meta-Analysis
 - **Ordinal Outcomes ($\ge 3$ ordered levels)**: Fit Cumulative Logit Proportional Odds models (`fit_proportional_odds` [local API & Recipe 21 cloud]) and verify parallel slopes via the Brant test (`assess_proportional_odds` / `test_proportional_odds` in local API and Recipe 21 [cloud]); compare the omnibus $P$-value with the prespecified diagnostic $\alpha$ (using $0.05$ when unspecified), and fall back to multinomial logistic regression (`fit_multinomial_logistic`) when the omnibus $P$-value is below that $\alpha$ ($P < \alpha$).
 - **Non-Linear Continuous Predictors**: Fit Harrell Restricted Cubic Splines (local API: `fit_logistic_rcs`, `fit_cox_rcs`; cloud recipe: `fit_rcs_spline_model` in Recipe 22) and report both `p_overall` and `p_nonlinearity`.
 - **Clustered / Multi-Center Cohorts**: Compute cluster intraclass correlation ($\text{ICC}_{\text{cluster}}$) and Design Effect ($\text{DEFF} = 1 + (\bar{m} - 1)\text{ICC}$); fit GEE with robust sandwich standard errors or mixed-effects models (local API and cloud recipe: `fit_gee` in Recipe 23).
 - **Systematic Synthesis & Meta-Analysis**: An undeclared effect scale (log ratio vs raw difference) is a Gate #1 question; `run_meta_analysis` raises `EffectScaleError` without it. Run inverse-variance Fixed-Effects and DerSimonian-Laird Random-Effects meta-analysis (`run_meta_analysis` / Recipe 24), reporting Cochran's $Q$, Higgins' $I^2$, $\hat{\tau}^2$, and the 95% prediction interval.
-  - For multi-paper PDF/supplement extraction and PRISMA 2020 count reconciliation prior to pooling, follow [literature-curation.md](literature-curation.md) (`ingest_curated_meta_studies` + `reconcile_prisma_counts`).
+  - For multi-paper PDF/supplement extraction, `/dataset-curator` provenance verification (`paper-finder` → `paper-processing` → `verify_provenance.py` → `dataset_viewer` MCP), and PRISMA 2020 count reconciliation prior to pooling, follow [literature-curation.md](literature-curation.md) (`ingest_curated_meta_studies` + `reconcile_prisma_counts`).
 
 ---
 ## 3. Reporting & Publication Standards
