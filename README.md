@@ -197,6 +197,14 @@ For the standalone `shinystat-cloud` skill, 24 zero-`medstat` standalone Python 
 
 ### Installing Skills for Your AI Coding Agent
 
+#### Quick Install via Your AI Agent (Copy & Paste)
+
+Send this prompt directly to your AI coding agent (Antigravity, Claude Code, Cursor, Codex, etc.) to install the full self-contained `shinystat` skill directory and verify `uv`:
+
+```text
+Please install the `shinystat` skill from https://github.com/NTWKKM/shinystat-skills (install the entire skill directory via `npx skills add NTWKKM/shinystat-skills --skill shinystat -g --yes`, or `git clone` and run `./scripts/install-skills.sh --global` for your platform—do not copy only `SKILL.md`), and verify that `uv` is installed and ready to use on this machine.
+```
+
 #### 1. Instant 1-Line Install via skills.sh (Recommended)
 
 Both `skills/shinystat/` and `skills/shinystat-cloud/` are fully self-contained physical directories vendored in Git (no dangling symlinks or missing sibling dependencies). You can install either skill directly across all supported AI coding agents (**Antigravity**, **Cursor**, **Windsurf**) using the open [skills.sh](https://skills.sh) package manager:
