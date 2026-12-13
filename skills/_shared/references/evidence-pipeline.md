@@ -106,17 +106,28 @@ from pathlib import Path
 
 _DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.I)
 _BARE_DOI_RE = re.compile(r"^10\.\d{4,9}/[^\s]+$")
-_PHI_RE = re.compile(
-    r"(?:\bHN\s*[:#-]?\s*\d{4,}|\b\d{13}\b|\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b|"
-    r"\b(?:DOB|Date of Birth)\s*[:=]\s*\S+|\b(?:Mr\.|Mrs\.|Ms\.|Dr\.|Khun)\s+[A-Z][a-z]+)"
+_PHI_PATTERNS = [
+    re.compile(r"\b(?:HN|hn|H\.N\.)\s*[:#/-]?\s*\d{2,}(?:[-/]\d{2,})+\b|\b(?:HN|hn|H\.N\.)\s*[:#/-]?\s*\d{4,}\b"),
+    re.compile(r"(?<![\d.])\d{13}(?!\d|\.\d*[1-9])|(?<!\d)(?!\d{13})\d{1}[-\s]?\d{4}[-\s]?\d{5}[-\s]?\d{2}[-\s]?\d{1}(?!\d)"),
+    re.compile(r"\b(?:0[689]\d{1}[-\s]?\d{3}[-\s]?\d{4}|0[2-57]\d{1}[-\s]?\d{3}[-\s]?\d{3})\b"),
+    re.compile(r"\b(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Khun)\s+[A-Za-zก-๙]{2,}(?!\w)"),
+    re.compile(r"(?:(?<![ก-๙])(?:นาย(?!กรัฐมนตรี|จ้าง(?![ก-๙]))|นาง(?!พยาบาล)|นพ(?:\.|(?=\s))|พญ(?:\.|(?=\s))|ดร(?:\.|(?=\s)))|(?<=ผู้ป่วย)(?:นาย(?!กรัฐมนตรี)|นาง(?!พยาบาล))|(?<=คนไข้)(?:นาย(?!กรัฐมนตรี)|นาง(?!พยาบาล))|(?<=ชื่อ)(?:นาย(?!กรัฐมนตรี)|นาง(?!พยาบาล))|(?:ผู้ป่วย|คนไข้|ชื่อ(?:ผู้ป่วย|คนไข้)?)(?:[^\S\r\n]+|[^\S\r\n]*[:#-][^\S\r\n]*)(?:นาย(?!กรัฐมนตรี)|นาง(?!พยาบาล))|นางสาว|ด\.ช\.|ด\.ญ\.)\s*[A-Za-zก-๙]{2,}"),
+    re.compile(r"\b(?:DOB|Date of Birth|วันเกิด)\s*[:#=-]?\s*\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b", re.I),
+]
+_CITATION_ANCHOR_RE = re.compile(
+    r"<sup\b[^>]*>(?:\s*<a\b[^>]*>)?\s*([\d,\s\-–—]+?)\s*(?:</a>\s*)?</sup>|\[\^?(\d+(?:\s*[,;\-–—]\s*\d+)*)\]"
 )
+_SENTENCE_SPLIT_RE = re.compile(
+    r"([.!?]" + r"(?:[ \t]*(?:<sup\b[^>]*>(?:\s*<a\b[^>]*>)?\s*[\d,\s\-–—]+?\s*(?:</a>\s*)?</sup>|\[\^?\d+(?:\s*[,;\-–—]\s*\d+)*\]))*)[ \t]+|\n+"
+)
+_CONTRADICTED_VERDICTS = {"CONTRADICTED", "NOT_SUPPORTED", "REFUTED"}
 
 class Gate6CitationError(ValueError):
     pass
 
 def _assert_zero_phi(obj):
     if isinstance(obj, str):
-        if _PHI_RE.search(obj):
+        if any(p.search(obj) for p in _PHI_PATTERNS):
             raise ValueError("Zero-PHI violation detected in citation audit payload.")
     elif isinstance(obj, dict):
         for v in obj.values(): _assert_zero_phi(v)
@@ -134,13 +145,93 @@ def _norm_author(a):
     toks = t.split()
     return ["", toks[0], "organization"] if len(toks) == 1 else [" ".join(toks[:-1]), toks[-1], "person"]
 
+def _text_match(ext_v, found_v):
+    if not ext_v or not found_v: return "n/a"
+    a, b = re.sub(r"\s+", " ", str(ext_v).strip().lower()), re.sub(r"\s+", " ", str(found_v).strip().lower())
+    if a == b: return "yes"
+    return "partial" if (a in b or b in a) else "no"
+
+def _authors_match(ext_a, found_a):
+    if not ext_a or not found_a: return "n/a"
+    lasts = [a[1].strip().lower() for a in ext_a if len(a) == 3 and a[2] != "et al." and a[1].strip()]
+    fl = " ".join(str(x).lower() for x in found_a)
+    hits = sum(1 for l in lasts if l in fl)
+    return "n/a" if not lasts else ("yes" if hits == len(lasts) else ("partial" if hits > 0 else "no"))
+
+def _build_mf(r, ext):
+    if "matched_fields" in r: return r["matched_fields"]
+    found = r.get("found") if isinstance(r.get("found"), dict) else None
+    if not found: return None
+    fa = found.get("authors")
+    fa_disp = None if fa is None else [(" ".join(a[:2]).strip() or a[1]) if isinstance(a, (list, tuple)) else str(a) for a in fa]
+    mf = {k: {"match": _text_match(ext.get(k), found.get(k)), "extracted": ext.get(k), "found": str(found[k]) if found.get(k) is not None else None} for k in ("title", "year", "journal", "pages", "doi")}
+    mf["authors"] = {"match": _authors_match(ext["authors"], fa_disp), "extracted": ext["authors"], "found": fa_disp}
+    return mf
+
+def _calc_status(mf, src, explicit):
+    if explicit == "SKIPPED": return "SKIPPED", None
+    if explicit == "MAJOR_INCONSISTENCY": return "MAJOR_INCONSISTENCY", mf
+    if mf is None: return "MAJOR_INCONSISTENCY", None
+    m = {k: mf[k]["match"] for k in ("title", "authors", "year", "journal", "pages", "doi")}
+    if m["title"] == "no" or m["authors"] == "no" or (m["title"] == "n/a" and (m["authors"] in ("no", "n/a") or m["year"] in ("no", "n/a"))):
+        return "MAJOR_INCONSISTENCY", mf
+    if m["title"] == "partial" or m["authors"] == "partial" or any(m[k] in ("partial", "no") for k in ("year", "journal", "pages", "doi")):
+        return "MINOR_INCONSISTENCY", mf
+    if m["title"] == "yes" and m["authors"] == "n/a" and m["year"] == "n/a" and m["doi"] == "n/a":
+        return "MAJOR_INCONSISTENCY", mf
+    if src in ("openalex", "crossref", "arxiv") and m["title"] == "n/a" and not (m["authors"] == "yes" and m["year"] == "yes"):
+        return "MAJOR_INCONSISTENCY", mf
+    return ("MINOR_INCONSISTENCY" if explicit == "MINOR_INCONSISTENCY" else "CORRECT"), mf
+
+def _extract_narrative(text, known_ids):
+    cits, unres = [], []
+    if not text.strip(): return cits, unres
+    for sent in _SENTENCE_SPLIT_RE.sub(lambda m: f"{m.group(1) or ''}\x1f", text.strip()).split("\x1f"):
+        s = sent.strip()
+        if not s: continue
+        rids, seen_u = [], set()
+        for m in _CITATION_ANCHOR_RE.finditer(s):
+            for part in re.split(r"[,;]+", m.group(1) or m.group(2) or ""):
+                tok = part.strip()
+                rm = re.match(r"^(\d+)\s*[-–—]\s*(\d+)$", tok)
+                if rm:
+                    s_n, e_n = int(rm.group(1)), int(rm.group(2))
+                    if s_n <= e_n and (e_n - s_n) <= 50:
+                        nums = list(range(s_n, e_n + 1))
+                    else:
+                        rid_bad = f"ref-{tok}"
+                        if rid_bad not in seen_u: seen_u.add(rid_bad); unres.append({"ref_id": rid_bad, "snippet": s})
+                        nums = []
+                else:
+                    nums = [int(tok)] if tok.isdigit() else []
+                for n in nums:
+                    rid = f"ref-{n}"
+                    if rid in known_ids:
+                        if rid not in rids: rids.append(rid)
+                    elif rid not in seen_u:
+                        seen_u.add(rid); unres.append({"ref_id": rid, "snippet": s})
+        if rids:
+            clean = re.sub(r"\s{2,}", " ", re.sub(r"<[^>]+>", "", _CITATION_ANCHOR_RE.sub("", s))).strip()
+            if clean:
+                cits.append({"attributed_points": [{"text": clean, "directly_verifiable": True, "unambiguously_attributed": len(rids) == 1, "snippet_index": 0}], "reference_ids": rids, "snippets": [s]})
+    return cits, unres
+
+def _viewer_path(p: Path) -> str:
+    res = p.resolve()
+    try:
+        rel = res.relative_to(Path.cwd().resolve()).as_posix()
+        return rel if "/" in rel else f"./{rel}"
+    except ValueError:
+        return res.name
+
 def export_citations_viewer_audit(
     citations_verified, out_dir, narrative_text="", polish_mode="standard",
     manuscript_filename="manuscript.md", fail_on_major=True,
 ):
-    _assert_zero_phi([narrative_text, list(citations_verified)])
-    refs, ver, fc, cits, major = [], [], [], [], []
-    for idx, r in enumerate(citations_verified, 1):
+    items = list(citations_verified)
+    _assert_zero_phi([narrative_text, items])
+    refs, ver, fc, explicit_cits, major = [], [], [], [], []
+    for idx, r in enumerate(items, 1):
         rid = str(r.get("id") or r.get("ref_id") or f"ref-{idx}")
         if rid.isdigit(): rid = f"ref-{rid}"
         authors = [_norm_author(a) for a in r.get("authors", [])]
@@ -153,31 +244,48 @@ def export_citations_viewer_audit(
             if not _BARE_DOI_RE.match(doi): raise ValueError(f"Invalid DOI: {r['doi']!r}")
             ext["doi"] = doi
         refs.append(ext)
-        status = r.get("status") or ("MAJOR_INCONSISTENCY" if r.get("matched_fields") is None and "matched_fields" in r else "CORRECT")
-        mf = None if status == "SKIPPED" else (r.get("matched_fields") if "matched_fields" in r else {
-            k: {"match": "yes" if ext.get(k) else "n/a", "extracted": ext.get(k), "found": ext.get(k)}
-            for k in ("title", "year", "journal", "pages", "doi")
-        } | {"authors": {"match": "yes" if authors else "n/a", "extracted": authors, "found": [" ".join(a[:2]).strip() or a[1] for a in authors]}})
-        ver.append({"ref_id": rid, "status": status, "matched_source": None if status == "SKIPPED" else r.get("matched_source", "openalex" if "doi" in ext else "web_search"), "matched_fields": mf, "discrepancies": list(r.get("discrepancies", []))})
+        mf_raw = _build_mf(r, ext)
+        src = r.get("matched_source")
+        status, mf = _calc_status(mf_raw, src, r.get("status"))
+        if src is None and status != "SKIPPED" and mf is not None:
+            src = "openalex" if "doi" in ext else "web_search"
+        ver.append({"ref_id": rid, "status": status, "matched_source": None if status == "SKIPPED" else src, "matched_fields": mf, "discrepancies": list(r.get("discrepancies", []))})
         if r.get("retracted") or status == "MAJOR_INCONSISTENCY": major.append(rid)
         for c in r.get("claims", []):
-            if c.get("contradicted"): major.append(rid)
-            cits.append({"attributed_points": [{"text": c["claim"], "directly_verifiable": True, "unambiguously_attributed": True, "snippet_index": 0}], "reference_ids": [rid], "snippets": [c.get("snippet", c["claim"])]})
+            v_up = str(c.get("verdict", "NO_FULLTEXT")).strip().upper()
+            is_contra = bool(c.get("contradicted")) or v_up in _CONTRADICTED_VERDICTS
+            if is_contra: major.append(rid)
+            explicit_cits.append({"attributed_points": [{"text": c["claim"], "directly_verifiable": True, "unambiguously_attributed": True, "snippet_index": 0}], "reference_ids": [rid], "snippets": [c.get("snippet", c["claim"])]})
             if polish_mode == "full_polish":
-                fc.append({"ref_id": rid, "claim": c["claim"], "verdict": c.get("verdict", "NO_FULLTEXT"), "evidence": list(c.get("evidence", [])), "rationale": c.get("rationale", "Verified against primary source.")})
+                rat = str(c.get("rationale", "Verified against primary source."))
+                if is_contra and not rat.upper().startswith("[CONTRADICTED]"): rat = f"[CONTRADICTED] {rat}"
+                fc.append({"ref_id": rid, "claim": c["claim"], "verdict": "INCONCLUSIVE" if is_contra else c.get("verdict", "NO_FULLTEXT"), "evidence": list(c.get("evidence", [])), "rationale": rat})
+    narr_cits, unres = _extract_narrative(narrative_text, {r["id"] for r in refs})
+    major.extend(u["ref_id"] for u in unres)
     if fail_on_major and major: raise Gate6CitationError(f"Gate #6 failed closed: {major}")
+    if polish_mode == "full_polish" and (narr_cits or unres):
+        covered = {(e["ref_id"], e["claim"]) for e in fc}
+        for cit in narr_cits:
+            ct = cit["attributed_points"][0]["text"]
+            for rid in cit["reference_ids"]:
+                if (rid, ct) not in covered:
+                    fc.append({"ref_id": rid, "claim": ct, "verdict": "NO_FULLTEXT", "evidence": [], "rationale": "Claim extracted from narrative; full-text entailment not yet attached."})
+        for u in unres:
+            fc.append({"ref_id": u["ref_id"], "claim": u["snippet"], "verdict": "NO_FULLTEXT", "evidence": [], "rationale": "Unresolved narrative citation not present in bibliography."})
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    ep, vp = out / "extraction.json", out / "verification.json"
-    ep.write_text(json.dumps({"references": refs, "citations": cits, "general_context": []}, indent=2), encoding="utf-8")
+    ep, vp, fcf = out / "extraction.json", out / "verification.json", out / "fact_check.json"
+    ep.write_text(json.dumps({"references": refs, "citations": narr_cits + explicit_cits, "general_context": []}, indent=2), encoding="utf-8")
     vp.write_text(json.dumps(ver, indent=2), encoding="utf-8")
-    args = {"extractionPath": str(ep.resolve()), "verificationPath": str(vp.resolve()), "tab": "BIBLIOGRAPHY"}
+    args = {"extractionPath": _viewer_path(ep), "verificationPath": _viewer_path(vp), "tab": "BIBLIOGRAPHY"}
     fcp = None
     if polish_mode == "full_polish" and fc:
-        fcp = out / "fact_check.json"; fcp.write_text(json.dumps(fc, indent=2), encoding="utf-8")
-        args["factCheckPath"], args["tab"] = str(fcp.resolve()), "CLAIMS"
+        fcp = fcf; fcp.write_text(json.dumps(fc, indent=2), encoding="utf-8")
+        args["factCheckPath"], args["tab"] = _viewer_path(fcp), "CLAIMS"
+    elif fcf.exists():
+        fcf.unlink()
     mp = None
     if manuscript_filename and narrative_text:
         mp = out / manuscript_filename; mp.write_text(narrative_text, encoding="utf-8")
-        args["manuscriptPath"] = str(mp.resolve())
-    return {"extraction_path": str(ep.resolve()), "verification_path": str(vp.resolve()), "fact_check_path": str(fcp.resolve()) if fcp else None, "manuscript_path": str(mp.resolve()) if mp else None, "load_audit_args": args, "n_references": len(refs), "n_fact_checks": len(fc) if fcp else 0}
+        args["manuscriptPath"] = _viewer_path(mp)
+    return {"extraction_path": str(ep.resolve()), "verification_path": str(vp.resolve()), "fact_check_path": str(fcp.resolve()) if fcp else None, "manuscript_path": str(mp.resolve()) if mp else None, "load_audit_args": args, "n_references": len(refs), "n_fact_checks": len(fc) if fcp else 0, "n_unresolved_citations": len(unres)}
 ```

@@ -53,21 +53,23 @@ Every extracted record — whether feeding `medstat.meta` / Recipe 24, Discussio
 - **Exhaustive Completeness (High Recall)**: Extract ALL qualifying records/arms/timepoints across all tables and supplementary sheets.
 - **Dual Verbatim + Normalized Extraction (Mandatory `provenance`)**: Keep prompt-normalized values in top-level `<field>` keys and verbatim source quotes in `provenance.fields.<field>.target_text` (with optional `"normalized"` when units/enums were converted). **Never drop, strip, or rename `provenance`** even under strict schema rules (if wrapped e.g. `{"answer": [...]}`, place `provenance` inside each record). For boolean columns, always ground `true`, and ground `false` only when explicitly negated in the source.
 
+*Synthetic schema illustration (mock IDs and placeholder counts — never reuse as real clinical evidence):*
+
 ```json
 {
-  "study": "Singer 2016 (Sepsis-3)",
+  "study": "SYNTHETIC_TRIAL_MOCK_001 (2024)",
   "events_t": 42,
   "n_t": 150,
   "events_c": 61,
   "n_c": 150,
   "provenance": {
     "id": "prov-1",
-    "paper_id": "PMC4968574",
-    "file_path": "data/downloads/PMC4968574/paper.pdf",
+    "paper_id": "PMC_MOCK_000001",
+    "file_path": "data/downloads/PMC_MOCK_000001/paper.pdf",
     "source_type": "pdf_table",
     "type": "text",
     "page_number": 5,
-    "row_anchor": "Table 2, In-hospital mortality",
+    "row_anchor": "Table 2, In-hospital mortality (synthetic fixture)",
     "fields": {
       "events_t": {"target_text": "42 (28.0%)", "normalized": 42, "box": {"x": 0.42, "y": 0.31, "width": 0.11, "height": 0.02}},
       "n_t": {"target_text": "n = 150", "normalized": 150, "box": {"x": 0.42, "y": 0.18, "width": 0.09, "height": 0.02}},
@@ -97,10 +99,10 @@ Every extracted record — whether feeding `medstat.meta` / Recipe 24, Discussio
 | Collection Size | Execution Strategy | Operational Rules |
 | :--- | :--- | :--- |
 | **1–3 Papers** | Direct In-Context Curation | Retrieve, decompose, extract, and verify directly in the active agent turn. |
-| **> 3 Papers** | Subagent Delegation | Delegate 1:1 or in 2–5 paper mini-batches (never `> 5` papers/subagent); bound active subagents to **5–15 concurrent** in waves. |
+| **> 3 Papers** | Subagent Delegation (or Direct Batched Execution) | When subagent tools are available and selected, delegate 1:1 or in 2–5 paper mini-batches (never `> 5` papers/subagent; bound active subagents to **5–15 concurrent** in waves). When subagent tools are unavailable or the user selected **Direct in Main Agent**, process papers directly in sequential 2–5 paper batches while enforcing the exact same `provenance` and `verify_provenance.py` verification requirements. |
 
 - **Shared Spec File (`curation_instructions.txt`)**: Before dispatching subagents, write the schema, domain rules, `provenance` spec, per-paper `logs.json` rule, and `verify_provenance.py` command to a shared file on disk and point every subagent to it (no broad `find /` or exploration paralysis).
-- **Isolated File Outputs & Zero Transcript Polling**: Each subagent processes its assigned papers end-to-end (`get_papers.py` + `process_paper.py` synchronously in foreground → extract → verify → write `curation_outputs/<paper_id>.json`) and replies with a single-line summary (never raw JSON in chat; never read subagent `transcript.jsonl`). Allow up to **3 retries per paper** (write `[]` if unreachable); once `> 80%` complete, cut off stragglers after 20 minutes.
+- **Isolated File Outputs, Explicit Disposition & Zero Transcript Polling**: Each subagent (or direct batch) processes its assigned papers end-to-end (`get_papers.py` + `process_paper.py` synchronously in foreground → extract → verify → write `curation_outputs/<paper_id>.json`) and replies with a single-line summary (never raw JSON in chat; never read subagent `transcript.jsonl`). Allow up to **3 retries per paper**; every selected paper MUST receive an explicit disposition (included with verified records, `not_retrieved`, or `fulltext_excluded` with reason) reconciled in PRISMA 2020 counts before pooling — never silently drop unfinished stragglers from the pool (if stragglers time out, resolve their disposition or mark the review incomplete and pause for user confirmation before pooling).
 - **Deterministic Python Aggregation**: Merge `curation_outputs/<paper_id>.json` (skipping `*.raw.json` and `*.verification_report.json`) via a short Python script without loading raw records into chat, copying every record's `provenance` object unchanged and aggregating `*.verification_report.json` summaries for the user and `update_run(..., message=...)`.
 
 ---
@@ -125,15 +127,26 @@ When `<appDataDir>/mcp/scientific-literature_dataset_viewer/open_run.json` is pr
 ## 6. Fail-Closed Ingestion into `medstat.meta` / Recipe 24 (and Non-Meta Curated Benchmarks)
 
 ```python
+import json
+from pathlib import Path
 from medstat.meta import ingest_curated_meta_studies, run_meta_analysis, run_publication_bias_tests
 from medstat.figures.html import plot_dual_forest
+
+raw_payload = json.loads(Path(curated_json_path).read_text(encoding="utf-8"))
+raw_records = raw_payload if isinstance(raw_payload, list) else next(
+    (raw_payload[k] for k in ("records", "studies", "answer") if isinstance(raw_payload.get(k), list)), []
+)
+n_docs = len({(r.get("provenance") or {}).get("paper_id") for r in raw_records if (r.get("provenance") or {}).get("paper_id")})
+total_pages = sum(int(m.get("total_pages", 0)) for m in paper_manifests)  # from paper_manifest.json files
+full_verification_tier = (n_docs <= 10) and (total_pages <= 100)
 
 meta_df, curation_summary = ingest_curated_meta_studies(
     curated_json_path,
     endpoint_type="binary_2x2",   # or "continuous" | "precomputed"
     effect_measure="OR",          # OR, RR, HR, IRR, SHR, DOR, MD, SMD, RD
     require_provenance=True,
-    require_field_boxes=(curation_summary_n <= 10),
+    require_field_boxes=full_verification_tier,
+    verify_source_files=True,
 )
 res = run_meta_analysis(meta_df, effect_measure=curation_summary["effect_measure"])
 ```

@@ -169,10 +169,12 @@ Determining Required Sample Size for Multivariable Prediction Model Development
 For full all-in `scientific-literature` routing (PubMed, ClinicalTrials.gov, OpenAlex, EuropePMC, openFDA, bioRxiv/medRxiv, arXiv, taxonomy/UBERON mappers, `citation-checker`, `citations_viewer_mcp`) and superscript citation formatting, read [evidence-pipeline.md](evidence-pipeline.md); whenever extracting structured numbers, trial metrics, or empirical benchmarks from papers/PDFs/supplements (in any Pillar), follow [literature-curation.md](literature-curation.md) (`/dataset-curator`, `paper-finder`, `paper-processing`, `verify_provenance.py`, `dataset_viewer` MCP):
 ```
 Universal Literature & Polish Grilling Gate #6 Routing
-├── Any task searching literature, auditing references, extracting paper data, or explicitly requesting evidence ("หาหลักฐานมาประกอบ", "find evidence")
-│   └── Route all-in via scientific-literature suite (evidence-pipeline.md Steps 1–5 + literature-curation.md /dataset-curator when extracting reference data)
+├── Explicit literature search request ("หาหลักฐานมาประกอบ", "find evidence") or paper data extraction
+│   └── Route all-in via scientific-literature suite (evidence-pipeline.md Steps 1–5 including Step 2B + literature-curation.md /dataset-curator when extracting reference data)
+├── Reference auditing with user-provided sources only (Standard mode)
+│   └── Audit strictly user-provided sources via evidence-pipeline.md Steps 1, 2A, 3, 4, 5 (do NOT run Step 2B exploratory search for additional literature)
 └── Polish preference omitted in prompt ──▶ Gate #5c Alignment Inquiry:
-    ├── (Standard) Skip Polish (User-Scoped References) ──▶ Verify only user-provided sources via evidence-pipeline.md Step 2A (+ literature-curation.md if extracting from user papers; omit References section if none provided)
+    ├── (Standard) Skip Polish (User-Scoped References) ──▶ Verify only user-provided sources via evidence-pipeline.md Step 2A (+ literature-curation.md if extracting from user papers; no Step 2B search; omit References section if none provided)
     └── (Optional) Full Publication Polish ──▶ Execute full evidence-pipeline.md Steps 1–5 including Step 2B exploratory search, /dataset-curator benchmark extraction & claim entailment
 ```
 ### K. Ordinal Regression, Restricted Cubic Splines, Clustered GEE & Meta-Analysis

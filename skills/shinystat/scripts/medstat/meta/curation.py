@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -100,21 +101,30 @@ def _validate_record_provenance(
     study_label: str,
     required_fields: Sequence[str],
     require_field_boxes: bool,
-) -> str:
+    verify_source_files: bool = False,
+) -> tuple[str, bool, bool]:
     prov = rec.get("provenance")
     if not isinstance(prov, Mapping):
         raise ProvenanceValidationError(
             f"Study {study_label!r} is missing a 'provenance' mapping (Zero-Mock invariant)."
         )
-    paper_id = str(prov.get("paper_id", "")).strip()
-    if not paper_id:
+    raw_pid = prov.get("paper_id")
+    if not isinstance(raw_pid, str) or not raw_pid.strip():
         raise ProvenanceValidationError(f"Study {study_label!r} provenance requires non-empty 'paper_id'.")
-    file_path = str(prov.get("file_path", "")).strip()
-    source_type = str(prov.get("source_type", "")).strip()
-    if not (file_path or source_type):
+    paper_id = raw_pid.strip()
+    raw_fp = prov.get("file_path")
+    if not isinstance(raw_fp, str) or not raw_fp.strip():
         raise ProvenanceValidationError(
-            f"Study {study_label!r} provenance requires non-empty 'file_path' or 'source_type'."
+            f"Study {study_label!r} provenance requires non-empty local 'file_path' (NO EXTRACTION WITHOUT LOCAL FILES)."
         )
+    file_path = raw_fp.strip()
+    src_path = Path(file_path)
+    source_readable = src_path.is_file() and os.access(src_path, os.R_OK)
+    if verify_source_files and not source_readable:
+        raise ProvenanceValidationError(
+            f"Study {study_label!r} provenance file_path {file_path!r} does not exist or is not readable."
+        )
+    explicitly_verified = prov.get("verified") is True
 
     if require_field_boxes:
         fields_prov = prov.get("fields")
@@ -137,7 +147,7 @@ def _validate_record_provenance(
             if not has_cell_coords:
                 _validate_box(fentry.get("box"), study_label, fname)
 
-    return paper_id
+    return paper_id, source_readable, explicitly_verified
 
 
 def _require_finite_float(rec: Mapping[str, Any], key: str, study_label: str) -> float:
@@ -172,6 +182,7 @@ def ingest_curated_meta_studies(
     alpha: float = 0.05,
     require_provenance: bool = True,
     require_field_boxes: bool = False,
+    verify_source_files: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Validate curated literature study records and return ``(meta_df, curation_summary)``."""
     if endpoint_type not in ("binary_2x2", "continuous", "precomputed"):
@@ -206,6 +217,8 @@ def ingest_curated_meta_studies(
 
     study_key = _col(study_col)
     paper_ids: list[str] = []
+    all_sources_readable = bool(require_provenance)
+    all_explicitly_verified = bool(require_provenance)
 
     if endpoint_type == "binary_2x2":
         if family not in ("OR", "RR", "RD"):
@@ -214,11 +227,14 @@ def ingest_curated_meta_studies(
         rows = []
         for idx, rec in enumerate(loaded):
             s_label = str(rec.get(study_key, "")).strip() or f"study_{idx + 1}"
-            pid = (
-                _validate_record_provenance(rec, s_label, req, require_field_boxes)
-                if require_provenance
-                else str((rec.get("provenance") or {}).get("paper_id", s_label))
-            )
+            if require_provenance:
+                pid, src_ok, ver_ok = _validate_record_provenance(
+                    rec, s_label, req, require_field_boxes, verify_source_files
+                )
+                all_sources_readable = all_sources_readable and src_ok
+                all_explicitly_verified = all_explicitly_verified and ver_ok
+            else:
+                pid = str((rec.get("provenance") or {}).get("paper_id", s_label))
             et = _require_int(rec, req[0], s_label)
             nt = _require_int(rec, req[1], s_label)
             ec = _require_int(rec, req[2], s_label)
@@ -242,11 +258,14 @@ def ingest_curated_meta_studies(
         rows = []
         for idx, rec in enumerate(loaded):
             s_label = str(rec.get(study_key, "")).strip() or f"study_{idx + 1}"
-            pid = (
-                _validate_record_provenance(rec, s_label, req, require_field_boxes)
-                if require_provenance
-                else str((rec.get("provenance") or {}).get("paper_id", s_label))
-            )
+            if require_provenance:
+                pid, src_ok, ver_ok = _validate_record_provenance(
+                    rec, s_label, req, require_field_boxes, verify_source_files
+                )
+                all_sources_readable = all_sources_readable and src_ok
+                all_explicitly_verified = all_explicitly_verified and ver_ok
+            else:
+                pid = str((rec.get("provenance") or {}).get("paper_id", s_label))
             mt = _require_finite_float(rec, req[0], s_label)
             sdt = _require_finite_float(rec, req[1], s_label)
             nt = _require_int(rec, req[2], s_label)
@@ -279,11 +298,14 @@ def ingest_curated_meta_studies(
             s_label = str(rec.get(study_key, "")).strip() or f"study_{idx + 1}"
             has_se = rec.get(se_key) is not None
             req = [eff_key, se_key] if has_se else [eff_key, lo_key, hi_key]
-            pid = (
-                _validate_record_provenance(rec, s_label, req, require_field_boxes)
-                if require_provenance
-                else str((rec.get("provenance") or {}).get("paper_id", s_label))
-            )
+            if require_provenance:
+                pid, src_ok, ver_ok = _validate_record_provenance(
+                    rec, s_label, req, require_field_boxes, verify_source_files
+                )
+                all_sources_readable = all_sources_readable and src_ok
+                all_explicitly_verified = all_explicitly_verified and ver_ok
+            else:
+                pid = str((rec.get("provenance") or {}).get("paper_id", s_label))
             eff = _require_finite_float(rec, eff_key, s_label)
             is_ratio = family in _RATIO_MEASURES and not is_log_input
 
@@ -345,7 +367,9 @@ def ingest_curated_meta_studies(
         "n_records": int(len(meta_df)),
         "distinct_papers": int(len(set(paper_ids))),
         "effect_measure": family,
-        "provenance_verified": bool(require_provenance),
+        "provenance_structurally_valid": bool(require_provenance),
+        "source_files_verified": bool(require_provenance and all_sources_readable),
+        "provenance_verified": bool(require_provenance and all_sources_readable and all_explicitly_verified),
         "field_boxes_verified": bool(require_provenance and require_field_boxes),
     }
     return meta_df, summary
@@ -421,19 +445,15 @@ def reconcile_prisma_counts(counts: Mapping[str, Any]) -> dict[str, Any]:
         )
 
     ft_excl_total = sum(fulltext_excluded.values())
-    if assessed - ft_excl_total != included_reports:
+    db_retained = assessed - ft_excl_total
+    if db_retained < 0:
         raise ProvenanceValidationError(
-            f"PRISMA eligibility conservation failed: assessed ({assessed}) - "
-            f"sum(fulltext_excluded) ({ft_excl_total}) = {assessed - ft_excl_total}, "
-            f"but included_reports = {included_reports}."
-        )
-    if not (0 < included_studies <= included_reports):
-        raise ProvenanceValidationError(
-            f"PRISMA inclusion invariant failed: require 0 < included_studies ({included_studies}) "
-            f"<= included_reports ({included_reports})."
+            f"PRISMA eligibility conservation failed: assessed ({assessed}) < "
+            f"sum(fulltext_excluded) ({ft_excl_total})."
         )
 
     other_validated: dict[str, Any] | None = None
+    other_retained = 0
     if counts.get("other") is not None:
         other = counts["other"]
         if not isinstance(other, Mapping):
@@ -447,7 +467,8 @@ def reconcile_prisma_counts(counts: Mapping[str, Any]) -> dict[str, Any]:
             raise ProvenanceValidationError(
                 f"PRISMA other-methods stream failed: sought ({o_sought}) < not_retrieved ({o_not_ret})."
             )
-        if o_assessed - sum(o_ft_excl.values()) < 0:
+        other_retained = o_assessed - sum(o_ft_excl.values())
+        if other_retained < 0:
             raise ProvenanceValidationError(
                 f"PRISMA other-methods stream failed: assessed ({o_assessed}) < fulltext_excluded ({sum(o_ft_excl.values())})."
             )
@@ -456,6 +477,25 @@ def reconcile_prisma_counts(counts: Mapping[str, Any]) -> dict[str, Any]:
             "not_retrieved": o_not_ret,
             "fulltext_excluded": o_ft_excl,
         }
+
+    total_retained = db_retained + other_retained
+    if total_retained != included_reports:
+        if other_validated is None:
+            raise ProvenanceValidationError(
+                f"PRISMA eligibility conservation failed: assessed ({assessed}) - "
+                f"sum(fulltext_excluded) ({ft_excl_total}) = {db_retained}, "
+                f"but included_reports = {included_reports}."
+            )
+        raise ProvenanceValidationError(
+            f"PRISMA eligibility conservation failed: database retained ({db_retained}) + "
+            f"other-methods retained ({other_retained}) = {total_retained}, "
+            f"but included_reports = {included_reports}."
+        )
+    if not (0 < included_studies <= included_reports):
+        raise ProvenanceValidationError(
+            f"PRISMA inclusion invariant failed: require 0 < included_studies ({included_studies}) "
+            f"<= included_reports ({included_reports})."
+        )
 
     return {
         "databases": databases,

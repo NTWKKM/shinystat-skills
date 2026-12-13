@@ -35,12 +35,18 @@ _VALID_FULLTEXT_SOURCES = frozenset(
 )
 _VALID_MATCH_VALUES = frozenset({"yes", "no", "partial", "n/a"})
 _VALID_VERDICTS = frozenset({"SUPPORTED", "INCONCLUSIVE", "NO_FULLTEXT"})
+_CONTRADICTED_VERDICTS = frozenset({"CONTRADICTED", "NOT_SUPPORTED", "REFUTED"})
+_VALID_STATUSES = frozenset({"CORRECT", "MINOR_INCONSISTENCY", "MAJOR_INCONSISTENCY", "SKIPPED"})
 
 # Matches <sup>1</sup>, <sup class="citation"><a href="#ref-1">1</a></sup>,
 # <sup>2,3</sup>, <sup>4-6</sup>, <sup>4–6</sup>, [1], [1, 2], [^1]
 _CITATION_ANCHOR_RE = re.compile(
     r"<sup\b[^>]*>(?:\s*<a\b[^>]*>)?\s*([\d,\s\-–—]+?)\s*(?:</a>\s*)?</sup>"
     r"|\[\^?(\d+(?:\s*[,;\-–—]\s*\d+)*)\]"
+)
+# Splits sentences after terminal punctuation plus any immediately attached (or spaced) citation markup.
+_SENTENCE_SPLIT_RE = re.compile(
+    r"([.!?](?:[ \t]*(?:<sup\b[^>]*>(?:\s*<a\b[^>]*>)?\s*[\d,\s\-–—]+?\s*(?:</a>\s*)?</sup>|\[\^?\d+(?:\s*[,;\-–—]\s*\d+)*\]))*)[ \t]+|\n+"
 )
 
 
@@ -105,8 +111,9 @@ def _format_author_display(author_tuple: Sequence[str]) -> str:
     return last or first
 
 
-def _expand_citation_numbers(expr: str) -> list[int]:
+def _expand_citation_numbers(expr: str) -> tuple[list[int], list[str]]:
     nums: list[int] = []
+    invalid_tokens: list[str] = []
     for part in re.split(r"[,;]+", expr):
         token = part.strip()
         if not token:
@@ -116,20 +123,26 @@ def _expand_citation_numbers(expr: str) -> list[int]:
             start, end = int(range_match.group(1)), int(range_match.group(2))
             if start <= end and (end - start) <= 50:
                 nums.extend(range(start, end + 1))
+            else:
+                invalid_tokens.append(token)
         elif token.isdigit():
             nums.append(int(token))
-    return nums
+    return nums, invalid_tokens
 
 
 def _extract_narrative_citations(
     narrative_text: str,
     known_ref_ids: set[str],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     if not narrative_text.strip():
-        return []
+        return [], []
     citations: list[dict[str, Any]] = []
-    # Split into sentences/lines while preserving anchor text
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", narrative_text.strip())
+    unresolved: list[dict[str, str]] = []
+    # Split into sentences/lines while keeping trailing citation markup attached to its sentence
+    segmented = _SENTENCE_SPLIT_RE.sub(
+        lambda m: f"{m.group(1) or ''}\x1f", narrative_text.strip()
+    )
+    sentences = segmented.split("\x1f")
     for sentence in sentences:
         sent = sentence.strip()
         if not sent:
@@ -138,12 +151,23 @@ def _extract_narrative_citations(
         if not matches:
             continue
         ref_ids: list[str] = []
+        seen_unresolved: set[str] = set()
         for m in matches:
             expr = m.group(1) or m.group(2) or ""
-            for num in _expand_citation_numbers(expr):
+            nums, invalid_tokens = _expand_citation_numbers(expr)
+            for num in nums:
                 rid = f"ref-{num}"
-                if rid in known_ref_ids and rid not in ref_ids:
-                    ref_ids.append(rid)
+                if rid in known_ref_ids:
+                    if rid not in ref_ids:
+                        ref_ids.append(rid)
+                elif rid not in seen_unresolved:
+                    seen_unresolved.add(rid)
+                    unresolved.append({"ref_id": rid, "snippet": sent})
+            for tok in invalid_tokens:
+                rid = f"ref-{tok}"
+                if rid not in seen_unresolved:
+                    seen_unresolved.add(rid)
+                    unresolved.append({"ref_id": rid, "snippet": sent})
         if not ref_ids:
             continue
         clean_claim = re.sub(r"<[^>]+>", "", _CITATION_ANCHOR_RE.sub("", sent)).strip()
@@ -164,7 +188,7 @@ def _extract_narrative_citations(
                 "snippets": [sent],
             }
         )
-    return citations
+    return citations, unresolved
 
 
 def _collect_strings_for_phi(obj: Any, bucket: list[str]) -> None:
@@ -222,7 +246,10 @@ def _build_matched_fields(
     if ref.get("matched_fields") is None and "matched_fields" in ref:
         return None
     raw_mf = ref.get("matched_fields")
-    found_meta = ref.get("found") if isinstance(ref.get("found"), Mapping) else {}
+    found_meta = ref.get("found") if isinstance(ref.get("found"), Mapping) else None
+    if not isinstance(raw_mf, Mapping) and not found_meta:
+        # Fail closed: never fabricate self-matches when no verification metadata was supplied
+        return None
 
     def _text_entry(field_name: str, ext_val: str | None) -> dict[str, Any]:
         if isinstance(raw_mf, Mapping) and isinstance(raw_mf.get(field_name), Mapping):
@@ -235,7 +262,7 @@ def _build_matched_fields(
                 "extracted": entry.get("extracted", ext_val),
                 "found": entry.get("found"),
             }
-        found_val = found_meta.get(field_name, ext_val) if found_meta else ext_val
+        found_val = found_meta.get(field_name) if found_meta is not None else None
         found_str = str(found_val) if found_val is not None else None
         return {
             "match": _compute_text_match(ext_val, found_str),
@@ -255,9 +282,9 @@ def _build_matched_fields(
             "found": a_entry.get("found"),
         }
     else:
-        raw_found_authors = found_meta.get("authors") if found_meta else None
+        raw_found_authors = found_meta.get("authors") if found_meta is not None else None
         if raw_found_authors is None:
-            found_authors = [_format_author_display(a) for a in ext_authors] if ext_authors else None
+            found_authors = None
         else:
             found_authors = [
                 _format_author_display(_normalize_author_tuple(a))
@@ -287,11 +314,15 @@ def _determine_verification_status(
     guessed_type: str,
     explicit_status: str | None = None,
 ) -> tuple[str, Mapping[str, Any] | None]:
+    if explicit_status is not None and explicit_status not in _VALID_STATUSES:
+        raise ValueError(
+            f"Invalid verification status {explicit_status!r}; expected one of {sorted(_VALID_STATUSES)}"
+        )
     if explicit_status == "SKIPPED":
         return "SKIPPED", None
+    if explicit_status == "MAJOR_INCONSISTENCY":
+        return "MAJOR_INCONSISTENCY", matched_fields
     if matched_fields is None:
-        if guessed_type != "paper" and explicit_status == "SKIPPED":
-            return "SKIPPED", None
         return "MAJOR_INCONSISTENCY", None
 
     matches = {k: matched_fields[k]["match"] for k in ("title", "authors", "year", "journal", "pages", "doi")}
@@ -314,6 +345,15 @@ def _determine_verification_status(
     if has_minor:
         return "MINOR_INCONSISTENCY", matched_fields
 
+    # Title-only match without corroborating authors, year, or DOI is insufficient for CORRECT
+    if (
+        title_m == "yes"
+        and authors_m == "n/a"
+        and year_m == "n/a"
+        and matches["doi"] == "n/a"
+    ):
+        return "MAJOR_INCONSISTENCY", matched_fields
+
     # Titleless catalog ref requires authors=='yes' and year=='yes' for CORRECT
     if (
         matched_source in ("openalex", "crossref", "arxiv")
@@ -321,6 +361,9 @@ def _determine_verification_status(
         and not (authors_m == "yes" and year_m == "yes")
     ):
         return "MAJOR_INCONSISTENCY", matched_fields
+
+    if explicit_status == "MINOR_INCONSISTENCY":
+        return "MINOR_INCONSISTENCY", matched_fields
 
     return "CORRECT", matched_fields
 
@@ -341,10 +384,11 @@ def build_citations_viewer_payloads(
     if polish_mode not in ("standard", "full_polish"):
         raise ValueError(f"Unsupported polish_mode {polish_mode!r}; expected 'standard' or 'full_polish'")
 
+    citations_list = list(citations_verified)
     phi_texts: list[str] = []
     if narrative_text:
         phi_texts.append(narrative_text)
-    _collect_strings_for_phi(list(citations_verified), phi_texts)
+    _collect_strings_for_phi(citations_list, phi_texts)
     assert_zero_phi_text(phi_texts)
 
     references: list[dict[str, Any]] = []
@@ -353,7 +397,7 @@ def build_citations_viewer_payloads(
     explicit_citations: list[dict[str, Any]] = []
     major_failures: list[str] = []
 
-    for idx, raw_ref in enumerate(citations_verified, start=1):
+    for idx, raw_ref in enumerate(citations_list, start=1):
         ref_id = _normalize_ref_id(raw_ref.get("id") or raw_ref.get("ref_id"), idx)
         guessed_type = str(raw_ref.get("guessed_type", "paper")).strip()
         if guessed_type not in _VALID_GUESSED_TYPES:
@@ -405,8 +449,6 @@ def build_citations_viewer_payloads(
                 f"Invalid matched_source {matched_source!r} for {ref_id}; "
                 f"expected one of {sorted(_VALID_MATCHED_SOURCES)} or None"
             )
-        if matched_source is None and raw_ref.get("status") != "SKIPPED":
-            matched_source = "openalex" if bare_doi else "web_search"
 
         matched_fields = _build_matched_fields(raw_ref, ext_ref)
         status, final_mf = _determine_verification_status(
@@ -415,6 +457,8 @@ def build_citations_viewer_payloads(
             guessed_type=guessed_type,
             explicit_status=raw_ref.get("status"),
         )
+        if matched_source is None and status != "SKIPPED" and final_mf is not None:
+            matched_source = "openalex" if bare_doi else "web_search"
 
         ver_entry: dict[str, Any] = {
             "ref_id": ref_id,
@@ -456,7 +500,13 @@ def build_citations_viewer_payloads(
             claim_text = str(claim_obj.get("claim", "")).strip()
             if not claim_text:
                 continue
-            if claim_obj.get("contradicted") is True:
+            raw_verdict = str(claim_obj.get("verdict", "NO_FULLTEXT")).strip()
+            verdict_upper = raw_verdict.upper()
+            is_contradicted = (
+                claim_obj.get("contradicted") is True
+                or verdict_upper in _CONTRADICTED_VERDICTS
+            )
+            if is_contradicted:
                 major_failures.append(f"{ref_id}: contradicted claim ({claim_text[:60]})")
             snippet = str(claim_obj.get("snippet", claim_text)).strip()
             explicit_citations.append(
@@ -474,34 +524,44 @@ def build_citations_viewer_payloads(
                 }
             )
             if polish_mode == "full_polish":
-                verdict = str(claim_obj.get("verdict", "NO_FULLTEXT")).strip()
+                verdict = "INCONCLUSIVE" if is_contradicted else raw_verdict
                 if verdict not in _VALID_VERDICTS:
-                    raise ValueError(f"Invalid fact_check verdict {verdict!r} for {ref_id}")
+                    raise ValueError(f"Invalid fact_check verdict {raw_verdict!r} for {ref_id}")
                 raw_ev = claim_obj.get("evidence", [])
                 evidence = [str(e) for e in raw_ev] if isinstance(raw_ev, list) else [str(raw_ev)]
+                rationale_text = str(claim_obj.get("rationale", "Verified against primary source."))
+                if is_contradicted and not rationale_text.upper().startswith("[CONTRADICTED]"):
+                    rationale_text = f"[CONTRADICTED] {rationale_text}"
                 fc_entry: dict[str, Any] = {
                     "ref_id": ref_id,
                     "claim": claim_text,
                     "verdict": verdict,
                     "evidence": evidence,
-                    "rationale": str(claim_obj.get("rationale", "Verified against primary source.")),
+                    "rationale": rationale_text,
                 }
                 if claim_obj.get("evidence_full") is not None:
                     fc_entry["evidence_full"] = str(claim_obj["evidence_full"])
                 fact_check.append(fc_entry)
+
+    known_ref_ids = {r["id"] for r in references}
+    narrative_citations, unresolved_citations = _extract_narrative_citations(
+        narrative_text, known_ref_ids
+    )
+    for item in unresolved_citations:
+        major_failures.append(
+            f"{item['ref_id']}: unresolved narrative citation not present in bibliography"
+        )
 
     if fail_on_major and major_failures:
         raise Gate6CitationError(
             "Gate #6 citation verification failed closed: " + "; ".join(major_failures)
         )
 
-    known_ref_ids = {r["id"] for r in references}
-    narrative_citations = _extract_narrative_citations(narrative_text, known_ref_ids)
     all_citations = narrative_citations + explicit_citations
 
     # In full_polish mode, if narrative citations exist without explicit fact_check entries,
     # emit NO_FULLTEXT placeholders only when no explicit claims were provided for that ref+claim.
-    if polish_mode == "full_polish" and narrative_citations:
+    if polish_mode == "full_polish" and (narrative_citations or unresolved_citations):
         covered = {(fc["ref_id"], fc["claim"]) for fc in fact_check}
         for cit in narrative_citations:
             claim_text = cit["attributed_points"][0]["text"]
@@ -516,6 +576,16 @@ def build_citations_viewer_payloads(
                             "rationale": "Claim extracted from narrative; full-text entailment not yet attached.",
                         }
                     )
+        for item in unresolved_citations:
+            fact_check.append(
+                {
+                    "ref_id": item["ref_id"],
+                    "claim": item["snippet"],
+                    "verdict": "NO_FULLTEXT",
+                    "evidence": [],
+                    "rationale": "Unresolved narrative citation not present in bibliography.",
+                }
+            )
 
     extraction = {
         "references": references,
@@ -527,7 +597,19 @@ def build_citations_viewer_payloads(
         "extraction": extraction,
         "verification": verification,
         "fact_check": fact_check if (polish_mode == "full_polish" and fact_check) else None,
+        "unresolved_citations": unresolved_citations,
     }
+
+
+def _viewer_mcp_path(file_path: Path) -> str:
+    """Return a workspace-relative POSIX path (with '/') or bare filename for MCP load_audit."""
+    resolved = file_path.resolve()
+    try:
+        rel = resolved.relative_to(Path.cwd().resolve())
+        rel_posix = rel.as_posix()
+        return rel_posix if "/" in rel_posix else f"./{rel_posix}"
+    except ValueError:
+        return resolved.name
 
 
 def export_citations_viewer_audit(
@@ -558,23 +640,26 @@ def export_citations_viewer_audit(
     verification_path.write_text(json.dumps(payloads["verification"], indent=2), encoding="utf-8")
 
     load_audit_args: dict[str, Any] = {
-        "extractionPath": str(extraction_path.resolve()),
-        "verificationPath": str(verification_path.resolve()),
+        "extractionPath": _viewer_mcp_path(extraction_path),
+        "verificationPath": _viewer_mcp_path(verification_path),
         "tab": "BIBLIOGRAPHY",
     }
 
+    fact_check_file = out_path / "fact_check.json"
     fact_check_path: Path | None = None
     if payloads["fact_check"] is not None:
-        fact_check_path = out_path / "fact_check.json"
+        fact_check_path = fact_check_file
         fact_check_path.write_text(json.dumps(payloads["fact_check"], indent=2), encoding="utf-8")
-        load_audit_args["factCheckPath"] = str(fact_check_path.resolve())
+        load_audit_args["factCheckPath"] = _viewer_mcp_path(fact_check_path)
         load_audit_args["tab"] = "CLAIMS"
+    elif fact_check_file.exists():
+        fact_check_file.unlink()
 
     manuscript_path: Path | None = None
     if manuscript_filename and narrative_text:
         manuscript_path = out_path / manuscript_filename
         manuscript_path.write_text(narrative_text, encoding="utf-8")
-        load_audit_args["manuscriptPath"] = str(manuscript_path.resolve())
+        load_audit_args["manuscriptPath"] = _viewer_mcp_path(manuscript_path)
 
     return {
         "extraction_path": str(extraction_path.resolve()),
@@ -584,4 +669,5 @@ def export_citations_viewer_audit(
         "load_audit_args": load_audit_args,
         "n_references": len(payloads["extraction"]["references"]),
         "n_fact_checks": len(payloads["fact_check"]) if payloads["fact_check"] else 0,
+        "n_unresolved_citations": len(payloads["unresolved_citations"]),
     }
