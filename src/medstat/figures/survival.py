@@ -173,7 +173,7 @@ def plot_kaplan_meier(
                     p_text,
                     transform=ax_km.transAxes,
                     fontsize=8.5,
-                    fontweight="600",
+                    fontweight="bold",
                 )
         else:
             p_text = (
@@ -187,7 +187,7 @@ def plot_kaplan_meier(
                 p_text,
                 transform=ax_km.transAxes,
                 fontsize=10,
-                fontweight="600",
+                fontweight="bold",
                 bbox=dict(
                     boxstyle="round,pad=0.4",
                     facecolor="#FFFFFF",

@@ -83,7 +83,7 @@ def plot_retention_flow(
         ha="center",
         va="center",
         fontsize=11,
-        fontweight="600",
+        fontweight="bold",
         bbox=box_blue,
     )
 
@@ -107,7 +107,7 @@ def plot_retention_flow(
         ha="center",
         va="center",
         fontsize=11,
-        fontweight="600",
+        fontweight="bold",
         bbox=box_green,
     )
 

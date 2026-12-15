@@ -208,7 +208,7 @@ def plot_roc_curve(
                     diff_text,
                     transform=ax.transAxes,
                     fontsize=8.0,
-                    fontweight="600",
+                    fontweight="bold",
                     ha="right",
                 )
             else:
@@ -223,7 +223,7 @@ def plot_roc_curve(
                     diff_text,
                     transform=ax.transAxes,
                     fontsize=9.5,
-                    fontweight="600",
+                    fontweight="bold",
                     bbox=dict(
                         boxstyle="round,pad=0.3",
                         facecolor="#F8FAFC",
@@ -700,7 +700,7 @@ def plot_reclassification(
                 "\n".join(txt_lines),
                 transform=ax.transAxes,
                 fontsize=8.5 if journal is not None else 9.0,
-                fontweight="600",
+                fontweight="bold",
                 bbox=dict(
                     boxstyle="round,pad=0.35",
                     facecolor="#F8FAFC",

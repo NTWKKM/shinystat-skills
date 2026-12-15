@@ -124,7 +124,7 @@ def plot_bland_altman(
         ha="left",
         fontsize=9,
         color=CLINICAL_PALETTE["danger"],
-        fontweight="600",
+        fontweight="bold",
     )
     ax.text(
         right_x,
@@ -134,7 +134,7 @@ def plot_bland_altman(
         ha="left",
         fontsize=9,
         color=CLINICAL_PALETTE["primary"],
-        fontweight="600",
+        fontweight="bold",
     )
     ax.text(
         right_x,
@@ -144,7 +144,7 @@ def plot_bland_altman(
         ha="left",
         fontsize=9,
         color=CLINICAL_PALETTE["danger"],
-        fontweight="600",
+        fontweight="bold",
     )
 
     unit_str = f" ({units})" if units else ""
