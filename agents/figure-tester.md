@@ -1,10 +1,6 @@
 ---
 name: figure-tester
 description: Specialized verification and testing subagent for publication-grade clinical figures across all clinical scenarios, journal house styles (NEJM, JAMA, Lancet, BMJ, Clinical), target canvas geometries, and multi-format exports (300/600 DPI PNG, TrueType PDF, SVG, CSV, Dual View Plotly HTML).
-tools:
-  - view_file
-  - run_command
-  - grep_search
 mainAgent: false
 subagent: true
 model: inherit
