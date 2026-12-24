@@ -132,6 +132,12 @@ def _expand_citation_numbers(expr: str) -> tuple[list[int], list[str]]:
     return nums, invalid_tokens
 
 
+def _normalize_wrapped_lines(text: str) -> str:
+    """Normalize CRLF and join wrapped lines while preserving paragraph, list, and heading breaks."""
+    lf = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return re.sub(r"(?<!\n)\n(?!\n|[ \t]*(?:[-*+•]|\d+[.)]|#)\s)", " ", lf)
+
+
 def _extract_narrative_citations(
     narrative_text: str,
     known_ref_ids: set[str],
@@ -141,7 +147,7 @@ def _extract_narrative_citations(
     citations: list[dict[str, Any]] = []
     unresolved: list[dict[str, str]] = []
     # Split into sentences/lines while keeping trailing citation markup attached to its sentence
-    normalized = re.sub(r"(?<!\n)\n(?!\n)", " ", narrative_text.strip())
+    normalized = _normalize_wrapped_lines(narrative_text)
     segmented = _SENTENCE_SPLIT_RE.sub(
         lambda m: f"{m.group(1) or ''}\x1f", normalized
     )
@@ -708,7 +714,7 @@ def _sentence_lookup_by_ref(narrative_text: str) -> dict[str, list[str]]:
     mapping: dict[str, list[str]] = {}
     if not narrative_text:
         return mapping
-    normalized = re.sub(r"(?<!\n)\n(?!\n)", " ", narrative_text.strip())
+    normalized = _normalize_wrapped_lines(narrative_text)
     segmented = _SENTENCE_SPLIT_RE.sub(
         lambda m: f"{m.group(1) or ''}\x1f", normalized
     )

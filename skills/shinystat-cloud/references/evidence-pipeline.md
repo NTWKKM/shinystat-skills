@@ -188,10 +188,14 @@ def _calc_status(mf, src, explicit):
         return "MAJOR_INCONSISTENCY", mf
     return ("MINOR_INCONSISTENCY" if explicit == "MINOR_INCONSISTENCY" else "CORRECT"), mf
 
+def _normalize_wrapped_lines(text):
+    lf = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    return re.sub(r"(?<!\n)\n(?!\n|[ \t]*(?:[-*+•]|\d+[.)]|#)\s)", " ", lf)
+
 def _extract_narrative(text, known_ids):
     cits, unres = [], []
     if not text.strip(): return cits, unres
-    for sent in _SENTENCE_SPLIT_RE.sub(lambda m: f"{m.group(1) or ''}\x1f", text.strip()).split("\x1f"):
+    for sent in _SENTENCE_SPLIT_RE.sub(lambda m: f"{m.group(1) or ''}\x1f", _normalize_wrapped_lines(text)).split("\x1f"):
         s = sent.strip()
         if not s: continue
         rids, seen_u = [], set()
@@ -309,7 +313,7 @@ def audit_citations_for_profile(citations_verified, narrative_text="", profile=N
     abs_disc_re = re.compile(r"\babstract\b|บทคัดย่อ", re.I)
     n_disc_re = re.compile(r"\b[nN]\s*=\s*\d+|\d+\s*(?:ราย|patients|subjects|participants)")
     ref_sents = {}
-    _norm_txt = re.sub(r"(?<!\n)\n(?!\n)", " ", (narrative_text or "").strip())
+    _norm_txt = _normalize_wrapped_lines(narrative_text)
     _seg = _SENTENCE_SPLIT_RE.sub(lambda m: f"{m.group(1) or ''}\x1f", _norm_txt)
     for chunk in _seg.split("\x1f"):
         sent = chunk.strip()

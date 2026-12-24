@@ -238,13 +238,19 @@ def _reconcile_bilingual_numbers(
 
 def _parse_styles_font_sizes(
     styles_xml: bytes | None,
-) -> tuple[dict[str, tuple[str | None, dict[str, int]]], dict[str, int], str | None]:
-    """Parse ``word/styles.xml`` into styles, docDefaults, and default paragraph style ID."""
+) -> tuple[
+    dict[str, tuple[str | None, dict[str, int]]],
+    dict[str, int],
+    str | None,
+    dict[str, set[str]],
+]:
+    """Parse ``word/styles.xml`` into styles, docDefaults, default paragraph style, and conditional table overrides."""
     styles: dict[str, tuple[str | None, dict[str, int]]] = {}
     doc_defaults: dict[str, int] = {}
     default_para_style: str | None = None
+    cond_tbl_styles: dict[str, set[str]] = {}
     if not styles_xml:
-        return styles, doc_defaults, default_para_style
+        return styles, doc_defaults, default_para_style, cond_tbl_styles
     sroot = ET.fromstring(styles_xml)
     dd_rpr = sroot.find(f".//{_W_NS}docDefaults/{_W_NS}rPrDefault/{_W_NS}rPr")
     if dd_rpr is not None:
@@ -274,7 +280,31 @@ def _parse_styles_font_sizes(
                 if raw and raw.isdigit():
                     sizes[tag] = int(raw)
         styles[sid] = (based_on, sizes)
-    return styles, doc_defaults, default_para_style
+        for tsp in st.findall(f"{_W_NS}tblStylePr"):
+            trpr = tsp.find(f"{_W_NS}rPr")
+            if trpr is not None:
+                for tag in ("sz", "szCs"):
+                    if trpr.find(f"{_W_NS}{tag}") is not None:
+                        cond_tbl_styles.setdefault(sid, set()).add(tag)
+    return styles, doc_defaults, default_para_style, cond_tbl_styles
+
+
+def _has_conditional_tbl_sz(
+    style_id: str | None,
+    tag: str,
+    styles: dict[str, tuple[str | None, dict[str, int]]],
+    cond_tbl_styles: dict[str, set[str]],
+) -> bool:
+    seen: set[str] = set()
+    cur = style_id
+    while cur and cur not in seen:
+        seen.add(cur)
+        if tag in cond_tbl_styles.get(cur, ()):
+            return True
+        if cur not in styles:
+            break
+        cur = styles[cur][0]
+    return False
 
 
 def _resolve_style_sz(
@@ -302,7 +332,7 @@ def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
             return [f"DOCX archive '{docx_path.name}' missing word/document.xml."]
         root = ET.fromstring(zf.read("word/document.xml"))
         styles_xml = zf.read("word/styles.xml") if "word/styles.xml" in zf.namelist() else None
-    styles, doc_defaults, default_para_style = _parse_styles_font_sizes(styles_xml)
+    styles, doc_defaults, default_para_style, cond_tbl_styles = _parse_styles_font_sizes(styles_xml)
 
     parent_map = {child: parent for parent in root.iter() for child in parent}
     for run in root.iter(f"{_W_NS}r"):
@@ -313,12 +343,16 @@ def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
         rstyle_el = rpr.find(f"{_W_NS}rStyle") if rpr is not None else None
         rstyle_id = rstyle_el.attrib.get(f"{_W_NS}val") if rstyle_el is not None else None
 
-        # Locate containing paragraph style and table style for inheritance resolution
+        # Locate nearest containing paragraph style and table style (stopping at text-box boundary)
+        found_para = False
         pstyle_id: str | None = None
         tblstyle_id: str | None = None
         cur = parent_map.get(run)
         while cur is not None:
-            if pstyle_id is None and cur.tag == f"{_W_NS}p":
+            if cur.tag == f"{_W_NS}txbxContent":
+                break
+            if not found_para and cur.tag == f"{_W_NS}p":
+                found_para = True
                 ppr = cur.find(f"{_W_NS}pPr")
                 ps_el = ppr.find(f"{_W_NS}pStyle") if ppr is not None else None
                 pstyle_id = ps_el.attrib.get(f"{_W_NS}val") if ps_el is not None else None
@@ -331,6 +365,7 @@ def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
 
         for tag in ("sz", "szCs"):
             resolved: int | None = None
+            unverifiable_cond_tbl = False
             if rpr is not None:
                 elem = rpr.find(f"{_W_NS}{tag}")
                 raw_val = elem.attrib.get(f"{_W_NS}val") if elem is not None else None
@@ -340,11 +375,14 @@ def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
                 resolved = _resolve_style_sz(rstyle_id, tag, styles)
             if resolved is None:
                 resolved = _resolve_style_sz(pstyle_id, tag, styles)
-            if resolved is None:
-                resolved = _resolve_style_sz(tblstyle_id, tag, styles)
-            if resolved is None and pstyle_id is None:
+            if resolved is None and tblstyle_id is not None:
+                if _has_conditional_tbl_sz(tblstyle_id, tag, styles, cond_tbl_styles):
+                    unverifiable_cond_tbl = True
+                else:
+                    resolved = _resolve_style_sz(tblstyle_id, tag, styles)
+            if resolved is None and not unverifiable_cond_tbl and pstyle_id is None:
                 resolved = _resolve_style_sz(default_para_style, tag, styles)
-            if resolved is None:
+            if resolved is None and not unverifiable_cond_tbl:
                 resolved = doc_defaults.get(tag)
 
             if resolved is None:

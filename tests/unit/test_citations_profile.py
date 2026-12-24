@@ -140,3 +140,17 @@ def test_systematic_review_post_punct_citation_and_per_sentence_abstract_disclos
     c_wrap = cloud_fn(cits, narrative_text=wrapped, profile="TCEP_THAI_2569")
     assert any("ref-1: Secondary review" in w for w in res_wrap.warnings)
     assert any("ref-1: Secondary review" in w for w in c_wrap["warnings"])
+
+    # CRLF sentence boundary does not leak earlier abstract disclosure into next sentence
+    crlf_txt = "Prior abstract enrolled n=50.\r\nRisk rose [2]."
+    res_crlf = audit_citations_for_profile(cits, narrative_text=crlf_txt, profile="TCEP_THAI_2569")
+    c_crlf = cloud_fn(cits, narrative_text=crlf_txt, profile="TCEP_THAI_2569")
+    assert any("ref-2: Conference abstract prior" in w for w in res_crlf.warnings)
+    assert any("ref-2: Conference abstract prior" in w for w in c_crlf["warnings"])
+
+    # List items remain separate claims
+    list_txt = "- An abstract enrolled n=50 [2]\n- Risk rose [2]"
+    res_list = audit_citations_for_profile(cits, narrative_text=list_txt, profile="TCEP_THAI_2569")
+    c_list = cloud_fn(cits, narrative_text=list_txt, profile="TCEP_THAI_2569")
+    assert any("ref-2: Conference abstract prior" in w for w in res_list.warnings)
+    assert any("ref-2: Conference abstract prior" in w for w in c_list["warnings"])

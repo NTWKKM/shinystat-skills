@@ -156,6 +156,18 @@ def test_cloud_verify_standalone_integrity_placeholder_parity():
     assert out_bounded["polish_violations"] == []
 
 
+    # Standalone verifier also stops at colon-terminated body heading after single-line abstract
+    colon_heading_text = (
+        "Abstract\n"
+        "Background: Short bg. Objective: Short obj. Methods: Short m. Results: Short r. Conclusion: Short c.\n"
+        "Methods:\n" + " ".join(["bodyword"] * 350)
+    )
+    out_colon = ns["verify_standalone_integrity"](
+        colon_heading_text, {}, profile="TCEP_THAI_2569"
+    )
+    assert out_colon["polish_violations"] == []
+
+
 def test_polish_signed_numbers_non_year_543_r_software_placeholders_and_missing_en_abstract():
     # 1. Signed numeric drift (-2.5 vs 2.5) must be caught
     doc_sign = _build_valid_tcep_doc()
