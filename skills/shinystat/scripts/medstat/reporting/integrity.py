@@ -63,11 +63,11 @@ _RESULTS_MORTALITY_RE = re.compile(
 _STAT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])([-−+]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(%?)")
 _YEAR_PREFIX_RE = re.compile(
     r"(?:พ\.?\s*ศ\.?|ค\.?\s*ศ\.?|ปี(?:\s*พ\.?\s*ศ\.?|\s*งบประมาณ)?|B\.?E\.?|C\.?E\.?|A\.?D\.?|"
-    r"\b(?:year|in|from|between|since|until|through|during|to|"
-    r"January|February|March|April|May|June|July|August|September|October|November|December|"
+    r"\b(?:year|in|from|between|since|until|through|during|to)|"
+    r"(?:\b(?:January|February|March|April|May|June|July|August|September|October|November|December|"
     r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)|"
     r"มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม|"
-    r"ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.)\.?\s*$",
+    r"ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.)\.?(?:\s+\d{1,2},?)?)\.?\s*$",
     re.IGNORECASE,
 )
 _YEAR_RANGE_NEIGHBOR_RE = re.compile(
@@ -313,14 +313,19 @@ def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
         rstyle_el = rpr.find(f"{_W_NS}rStyle") if rpr is not None else None
         rstyle_id = rstyle_el.attrib.get(f"{_W_NS}val") if rstyle_el is not None else None
 
-        # Locate containing paragraph style for inheritance resolution
+        # Locate containing paragraph style and table style for inheritance resolution
         pstyle_id: str | None = None
+        tblstyle_id: str | None = None
         cur = parent_map.get(run)
         while cur is not None:
-            if cur.tag == f"{_W_NS}p":
+            if pstyle_id is None and cur.tag == f"{_W_NS}p":
                 ppr = cur.find(f"{_W_NS}pPr")
                 ps_el = ppr.find(f"{_W_NS}pStyle") if ppr is not None else None
                 pstyle_id = ps_el.attrib.get(f"{_W_NS}val") if ps_el is not None else None
+            elif tblstyle_id is None and cur.tag == f"{_W_NS}tbl":
+                tblpr = cur.find(f"{_W_NS}tblPr")
+                ts_el = tblpr.find(f"{_W_NS}tblStyle") if tblpr is not None else None
+                tblstyle_id = ts_el.attrib.get(f"{_W_NS}val") if ts_el is not None else None
                 break
             cur = parent_map.get(cur)
 
@@ -334,7 +339,11 @@ def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
             if resolved is None:
                 resolved = _resolve_style_sz(rstyle_id, tag, styles)
             if resolved is None:
-                resolved = _resolve_style_sz(pstyle_id or default_para_style, tag, styles)
+                resolved = _resolve_style_sz(pstyle_id, tag, styles)
+            if resolved is None:
+                resolved = _resolve_style_sz(tblstyle_id, tag, styles)
+            if resolved is None and pstyle_id is None:
+                resolved = _resolve_style_sz(default_para_style, tag, styles)
             if resolved is None:
                 resolved = doc_defaults.get(tag)
 

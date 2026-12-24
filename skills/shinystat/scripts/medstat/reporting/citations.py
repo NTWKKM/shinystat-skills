@@ -141,8 +141,9 @@ def _extract_narrative_citations(
     citations: list[dict[str, Any]] = []
     unresolved: list[dict[str, str]] = []
     # Split into sentences/lines while keeping trailing citation markup attached to its sentence
+    normalized = re.sub(r"(?<!\n)\n(?!\n)", " ", narrative_text.strip())
     segmented = _SENTENCE_SPLIT_RE.sub(
-        lambda m: f"{m.group(1) or ''}\x1f", narrative_text.strip()
+        lambda m: f"{m.group(1) or ''}\x1f", normalized
     )
     sentences = segmented.split("\x1f")
     for sentence in sentences:
@@ -707,8 +708,9 @@ def _sentence_lookup_by_ref(narrative_text: str) -> dict[str, list[str]]:
     mapping: dict[str, list[str]] = {}
     if not narrative_text:
         return mapping
+    normalized = re.sub(r"(?<!\n)\n(?!\n)", " ", narrative_text.strip())
     segmented = _SENTENCE_SPLIT_RE.sub(
-        lambda m: f"{m.group(1) or ''}\x1f", narrative_text.strip()
+        lambda m: f"{m.group(1) or ''}\x1f", normalized
     )
     for chunk in segmented.split("\x1f"):
         sent = chunk.strip()

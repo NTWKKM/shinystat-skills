@@ -168,6 +168,18 @@ def test_pagination_excludes_valid_cover_and_ignores_conclusion_in_references(tm
     assert body_pages_sp == 21
     assert any(i.kind == "body_page_limit_exceeded" for i in issues_sp)
 
+    # Narrative line starting with "Reference intervals..." must NOT stop body scan early
+    ref_prose = (
+        ["Title line 1\nAuthor line 2"]
+        + ["บทคัดย่อ\n" + "\n".join(f"L{i}" for i in range(15))]
+        + ["Reference intervals were calculated.\n" + "\n".join(f"L{i}" for i in range(15))]
+        + ["Body page\n" * 15] * 18
+        + ["สรุปผลการศึกษา\n" + "\n".join(f"S{i}" for i in range(10))]
+    )
+    issues_rp, body_pages_rp = _audit_page_texts(ref_prose, TCEP_THAI_2569)
+    assert body_pages_rp == 21
+    assert any(i.kind == "body_page_limit_exceeded" for i in issues_rp)
+
 
 def test_xml_audit_checks_all_font_slots_ooxml_bool_and_inherited_sizes(tmp_path, monkeypatch):
     import zipfile

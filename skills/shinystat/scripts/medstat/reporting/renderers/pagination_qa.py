@@ -301,7 +301,10 @@ def _audit_page_texts(
             re.IGNORECASE | re.MULTILINE,
         )
         _backmatter_heading_re = re.compile(
-            r"^(?:\d+(?:\.\d+)*\.?\s*)?(?:references?|bibliography|เอกสารอ้างอิง|appendix|ภาคผนวก)\b",
+            r"^(?:\d+(?:\.\d+)*\.?\s*)?(?:"
+            r"(?:references?|bibliography|เอกสารอ้างอิง)\s*:?"
+            r"|(?:appendix|ภาคผนวก)(?:\s+[A-Za-z0-9ก-ฮ]+)?\s*:?"
+            r")\s*$",
             re.IGNORECASE | re.MULTILINE,
         )
         for idx, text in enumerate(page_texts):

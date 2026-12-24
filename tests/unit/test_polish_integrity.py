@@ -142,10 +142,11 @@ def test_cloud_verify_standalone_integrity_placeholder_parity():
     assert len(out["polish_violations"]) >= 3
     assert any("English abstract section" in v for v in out["polish_violations"])
 
-    # Standalone verifier keeps multiline structured labels inside abstract and stops before body Methods
+    # Standalone verifier keeps multiline structured labels and prose starting with "Methods" inside abstract
     clean_text = (
         "Abstract\n"
         "Background: Short bg.\nObjective: Short obj.\nMethods: Short m.\n"
+        "Methods were reviewed independently.\n"
         "Results: Short r.\nConclusion: Short c.\n"
         "Methods\n" + " ".join(["methodword"] * 350)
     )
@@ -194,9 +195,13 @@ def test_polish_signed_numbers_non_year_543_r_software_placeholders_and_missing_
     assert rep_no_en.passed is False
     assert any("English abstract section" in v for v in rep_no_en.violations)
 
-    # 6. "between 2020 and 2022" reconciles both endpoints with Thai "ปี 2563 ถึง 2565"
+    # 6. "between 2020 and 2022" and "January 15, 2020" reconcile with Thai BE dates
     doc_rng = _build_valid_tcep_doc()
-    doc_rng.blocks[1].text = doc_rng.blocks[1].text.replace("ปี 2569", "ปี 2563 ถึง 2565")
-    doc_rng.blocks[3].text = doc_rng.blocks[3].text.replace("in 2026", "between 2020 and 2022")
+    doc_rng.blocks[1].text = doc_rng.blocks[1].text.replace(
+        "ปี 2569", "15 มกราคม พ.ศ. 2563 ถึง 2565"
+    )
+    doc_rng.blocks[3].text = doc_rng.blocks[3].text.replace(
+        "in 2026", "from January 15, 2020 (between 2020 and 2022)"
+    )
     rep_rng = audit_manuscript_polish(doc_rng, profile="TCEP_THAI_2569")
     assert rep_rng.passed is True, rep_rng.violations

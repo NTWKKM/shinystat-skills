@@ -309,7 +309,8 @@ def audit_citations_for_profile(citations_verified, narrative_text="", profile=N
     abs_disc_re = re.compile(r"\babstract\b|บทคัดย่อ", re.I)
     n_disc_re = re.compile(r"\b[nN]\s*=\s*\d+|\d+\s*(?:ราย|patients|subjects|participants)")
     ref_sents = {}
-    _seg = _SENTENCE_SPLIT_RE.sub(lambda m: f"{m.group(1) or ''}\x1f", (narrative_text or "").strip())
+    _norm_txt = re.sub(r"(?<!\n)\n(?!\n)", " ", (narrative_text or "").strip())
+    _seg = _SENTENCE_SPLIT_RE.sub(lambda m: f"{m.group(1) or ''}\x1f", _norm_txt)
     for chunk in _seg.split("\x1f"):
         sent = chunk.strip()
         if not sent: continue

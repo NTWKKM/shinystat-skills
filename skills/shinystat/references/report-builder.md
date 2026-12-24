@@ -398,6 +398,7 @@ try:
 except ImportError:
     # Automatic fallback when python-docx is unavailable
     def generate_docx_report(title: str, results: dict, tables: dict[str, pd.DataFrame], figure_paths: list[str] = None, out_path: str = "report.docx", profile: str = "ICMJE_LETTER") -> str:
+        if (profile or "ICMJE_LETTER").strip().upper() in {"THAI_BOARD_A4", "TCEP_THAI_2569"}: raise RuntimeError(f"python-docx is required for profile '{profile}'; HTML fallback cannot satisfy board A4 DOCX layout.")
         if Path(out_path).suffix.lower() == ".docx": out_path = str(Path(out_path).with_suffix(".html"))
         return generate_html_report(title, results, tables, figure_paths, out_path=out_path)
 ```
@@ -1759,7 +1760,7 @@ def verify_standalone_integrity(
         for _p, _l in _ph: polish_violations.extend(f"{_l} placeholder ('{_m.group(0)}')" for _m in re.finditer(_p, all_text, re.I))
         _pk = str(profile).strip().upper()
         if _pk in {"THAI_BOARD_A4", "TCEP_THAI_2569"}:
-            _am = re.search(r"(?:^|\n)#*\s*(?:english\s+)?abstract\b(.*?)(?=\n#+\s+|\n(?:บทคัดย่อ|keywords|คำสำคัญ|introduction|บทนำ|references?|เอกสารอ้างอิง)\b|\n(?:methods?|วิธี(?:ดำเนินการ)?วิจัย|results?|ผลการวิจัย|discussion|วิจารณ์|conclusion|สรุป)\b(?!\s*:)|\Z)", all_text, re.I | re.S)
+            _am = re.search(r"(?:^|\n)#*\s*(?:english\s+)?abstract\b(.*?)(?=\n#+\s+|\n(?:บทคัดย่อ|keywords|คำสำคัญ|introduction|บทนำ|references?|เอกสารอ้างอิง)\b|\n(?:\d+(?:\.\d+)*\.?\s*)?(?:methods?|วิธี(?:ดำเนินการ)?วิจัย|results?|ผลการวิจัย|discussion|วิจารณ์|conclusion|สรุป)\s*(?:\n|\Z)|\Z)", all_text, re.I | re.S)
             if not _am: polish_violations.append(f"English abstract section ('Abstract') missing under {_pk}.")
             else:
                 _ab = _am.group(1)

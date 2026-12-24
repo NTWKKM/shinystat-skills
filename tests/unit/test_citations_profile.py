@@ -133,3 +133,10 @@ def test_systematic_review_post_punct_citation_and_per_sentence_abstract_disclos
     c_res = cloud_fn(cits, narrative_text=narrative, profile="TCEP_THAI_2569")
     assert any("ref-1: Secondary review" in w for w in c_res["warnings"])
     assert any("ref-2: Conference abstract prior" in w for w in c_res["warnings"])
+
+    # Wrapped single-newline sentence keeps quantitative claim attached to [1]
+    wrapped = "A systematic review reported 20%\nof patients [1]."
+    res_wrap = audit_citations_for_profile(cits, narrative_text=wrapped, profile="TCEP_THAI_2569")
+    c_wrap = cloud_fn(cits, narrative_text=wrapped, profile="TCEP_THAI_2569")
+    assert any("ref-1: Secondary review" in w for w in res_wrap.warnings)
+    assert any("ref-1: Secondary review" in w for w in c_wrap["warnings"])
