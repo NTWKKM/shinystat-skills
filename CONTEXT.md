@@ -144,11 +144,14 @@ Domain vocabulary, mathematical definitions, entity models, and clinical convent
   - `title: str`, `authors: list[str]`, `date: str`, `institution: str`, `study_design: str | None`
   - `blocks: list[Block]` (`HeadingBlock`, `ParagraphBlock`, `TableBlock`, `FigureBlock`, `CalloutBlock`)
   - `results_dict: dict[str, Any]` (immutable source of truth for narrative numbers)
-  - `manifest: RunManifest | None`, `lineage: AnalysisLineage | None`
+  - `manifest: RunManifest | None`, `lineage: AnalysisLineage | None`, `cover_metadata: dict[str, str] | None` (cover-only Thai/English metadata exempt from narrative patient-PHI scan; ADR 91)
+- **`ManuscriptProfile`**: Immutable preset (`ICMJE_LETTER`, `THAI_BOARD_A4`, `TCEP_THAI_2569`) defining page geometry, 4-slot OpenXML typography, abstract/page/table/ref limits, Vancouver issue-number rules, and board PDF submission checklists (ADR 91).
+- **`OutcomePurityAudit` / `RepeatedObsAudit`**: Pre-flight bias audits detecting composite negative arms containing unverified rows (Wilson 95% CIs on Manski bounds) and repeated participant visits requiring first-visit sensitivity (ADR 91).
+- **`CitationProfileAudit` / `PolishAuditReport` / `PaginationAuditResult`**: Profile-aware Gate #6 citation hygiene, pre-submission polish (placeholders, bilingual abstract numeric parity, CRF endpoint warnings, count caps, min-font XML audit), and two-layer DOCX pagination audit results (ADR 91).
 - **`IntegrityReport`**:
   - `passed: bool`, `untraced_numbers: list[float]`, `phi_violations: list[str]`
   - `warnings: list[str]`, `has_methods: bool`, `has_retention_flow: bool`, `has_causal_caveat: bool`
-  - `has_manifest: bool`, `lineage_violations: list[str]`
+  - `has_manifest: bool`, `lineage_violations: list[str]`, `polish_violations: list[str]`
 
 ---
 

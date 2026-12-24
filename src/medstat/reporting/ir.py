@@ -71,6 +71,7 @@ class ReportDocument:
     study_design: str | None = None
     manifest: RunManifest | None = None
     lineage: AnalysisLineage | None = None
+    cover_metadata: dict[str, str] | None = None
 
     def add_heading(self, text: str, level: int = 1) -> ReportDocument:
         self.blocks.append(HeadingBlock(text=text, level=level))
@@ -87,8 +88,20 @@ class ReportDocument:
         footnote: str | None = None,
         style: str = "nejm",
     ) -> ReportDocument:
+        resolved_footnote = footnote
+        missing_fn = df.attrs.get("missing_footnote") if hasattr(df, "attrs") else None
+        if missing_fn and (
+            not resolved_footnote or missing_fn not in resolved_footnote
+        ):
+            resolved_footnote = (
+                f"{resolved_footnote} {missing_fn}"
+                if resolved_footnote
+                else str(missing_fn)
+            )
         self.blocks.append(
-            TableBlock(df=df, caption=caption, footnote=footnote, style=style)
+            TableBlock(
+                df=df, caption=caption, footnote=resolved_footnote, style=style
+            )
         )
         return self
 

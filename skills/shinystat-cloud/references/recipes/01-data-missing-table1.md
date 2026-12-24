@@ -59,17 +59,28 @@ def generate_table_one(
     continuous_vars: list[str],
     categorical_vars: list[str],
     nonnormal_vars: list[str] | None = None,
+    optional_test_cols: list[str] | None = None,
 ) -> pd.DataFrame:
     """Build stratified Table 1 with parametric/non-parametric tests and SMD.
 
     `attrs["unavailable"]` lists every P value or SMD that could not be computed as
     {"variable", "statistic", "reason"}; the cell itself stays empty or shows "-".
+    `optional_test_cols` prepends a `Tested, n (%)` row above `Positive among tested, n (%)`
+    and flags `differential_verification_bias` in `attrs["warnings"]` when testing rates
+    differ significantly (P < 0.05). `attrs["missing_denominators"]` tracks per-arm counts.
     """
     nonnormal = set(nonnormal_vars or [])
+    optional_tests = list(optional_test_cols or [])
+    for col in optional_tests:
+        if col not in df.columns:
+            raise ValueError(f"optional_test_cols column {col!r} not found in DataFrame.")
+    categorical_vars = [c for c in categorical_vars if c not in optional_tests]
     clean_df = df.dropna(subset=[strata]).copy()
     groups = sorted(clean_df[strata].unique())
     rows = []
     unavailable = []
+    warnings_list = []
+    missing_denominators = {}
     undefined_test = "test undefined: a group is empty, has one observation or has zero variance"
     undefined_smd = "SMD undefined: an empty group or zero pooled variance"
 
@@ -77,6 +88,14 @@ def generate_table_one(
         unavailable.append(
             {"variable": str(variable), "statistic": statistic, "reason": reason}
         )
+
+    def record_missing_denoms(var, notna_mask):
+        if int((~notna_mask).sum()) <= 0:
+            return
+        entry = {"overall": int(notna_mask.sum())}
+        for g in groups:
+            entry[str(g)] = int(notna_mask[clean_df[strata] == g].sum())
+        missing_denominators[var] = entry
 
     # Unified group column mapping to prevent count vs measurement column divergence
     col_labels = {
@@ -93,6 +112,8 @@ def generate_table_one(
 
     # 2. Continuous variables
     for var in continuous_vars:
+        if int(clean_df[var].isna().sum()) > 0:
+            record_missing_denoms(var, clean_df[var].notna())
         row = {"Characteristic": var}
         p_reason = undefined_test
         group_vals = [
@@ -159,6 +180,8 @@ def generate_table_one(
     for var in categorical_vars:
         var_clean = clean_df.dropna(subset=[var])
         missing_cnt = len(clean_df) - len(var_clean)
+        if missing_cnt > 0:
+            record_missing_denoms(var, clean_df[var].notna())
         header_text = f"**{var}**" + (
             f" (Missing: {missing_cnt})" if missing_cnt > 0 else ""
         )
@@ -222,9 +245,167 @@ def generate_table_one(
                 row["SMD"] = ""
             rows.append(row)
 
+    # 4. Optional diagnostic test columns (Tested, n (%) above Positive among tested)
+    for var in optional_tests:
+        tested_mask = clean_df[var].notna()
+        n_tested_all = int(tested_mask.sum())
+        if n_tested_all < len(clean_df):
+            record_missing_denoms(var, tested_mask)
+        t_row = {"Characteristic": f"{var} — Tested, n (%)"}
+        p_t = np.nan
+        for g in groups:
+            g_mask = clean_df[strata] == g
+            n_g = int(g_mask.sum())
+            n_t = int(tested_mask[g_mask].sum())
+            t_row[col_labels[g]] = f"{n_t} ({(n_t / n_g * 100.0):.1f}%)" if n_g > 0 else "-"
+        ct_t = pd.crosstab(tested_mask.astype(int), clean_df[strata])
+        if ct_t.size > 0 and min(ct_t.shape) >= 2:
+            _, p_t, _, exp_t = stats.chi2_contingency(ct_t)
+            if ct_t.shape == (2, 2) and (exp_t < 5).any():
+                _, p_t = stats.fisher_exact(ct_t.to_numpy())
+        t_row["P-value"] = (
+            f"{p_t:.3f}" if (not np.isnan(p_t) and p_t >= 0.001) else ("<0.001" if not np.isnan(p_t) else "")
+        )
+        if len(groups) == 2:
+            p0 = float(tested_mask[clean_df[strata] == groups[0]].mean())
+            p1 = float(tested_mask[clean_df[strata] == groups[1]].mean())
+            smd_t = calculate_binary_smd(p0, p1)
+            t_row["SMD"] = f"{smd_t:.2f}" if not np.isnan(smd_t) else "-"
+        else:
+            t_row["SMD"] = ""
+        rows.append(t_row)
+        if not np.isnan(p_t) and p_t < 0.05:
+            warnings_list.append({
+                "kind": "differential_verification_bias",
+                "variable": var,
+                "p_value": float(p_t),
+                "testing_rates_pct": {
+                    str(g): round(float(tested_mask[clean_df[strata] == g].mean() * 100.0), 1)
+                    for g in groups
+                },
+            })
+        obs = clean_df[tested_mask]
+        pos_row = {"Characteristic": f"  {var} — Positive among tested, n (%)"}
+        for g in groups:
+            g_obs = obs[obs[strata] == g][var].astype(float)
+            n_g = len(g_obs)
+            n_p = int((g_obs == 1.0).sum())
+            pos_row[col_labels[g]] = f"{n_p}/{n_g} ({(n_p / n_g * 100.0):.1f}%)" if n_g > 0 else "0/0 (0.0%)"
+        ct_p = pd.crosstab((obs[var].astype(float) == 1.0).astype(int), obs[strata])
+        p_pos = np.nan
+        if ct_p.size > 0 and min(ct_p.shape) >= 2:
+            _, p_pos, _, exp_p = stats.chi2_contingency(ct_p)
+            if ct_p.shape == (2, 2) and (exp_p < 5).any():
+                _, p_pos = stats.fisher_exact(ct_p.to_numpy())
+        pos_row["P-value"] = (
+            f"{p_pos:.3f}" if (not np.isnan(p_pos) and p_pos >= 0.001) else ("<0.001" if not np.isnan(p_pos) else "")
+        )
+        pos_row["SMD"] = ""
+        rows.append(pos_row)
+
     table = pd.DataFrame(rows)
     table.attrs["unavailable"] = unavailable
+    table.attrs["warnings"] = warnings_list
+    table.attrs["missing_denominators"] = missing_denominators
+    table.attrs["missing_footnote"] = (
+        "Non-missing denominators: "
+        + "; ".join(f"{v} ({', '.join(f'{k}={n}' for k, n in dm.items())})" for v, dm in missing_denominators.items())
+        + "."
+        if missing_denominators
+        else ""
+    )
     return table
+
+
+def _wilson_score_ci(k: float, n: float, alpha: float = 0.05) -> tuple[float, float]:
+    """Exact Wilson score confidence interval matching ``medstat.data.clean``."""
+    if n <= 0 or np.isnan(k) or np.isnan(n):
+        return (float("nan"), float("nan"))
+    z = float(stats.norm.ppf(1.0 - alpha / 2.0))
+    p = float(k) / float(n)
+    denom = 1.0 + (z**2) / n
+    center = p + (z**2) / (2.0 * n)
+    half_width = z * np.sqrt((p * (1.0 - p) + (z**2) / (4.0 * n)) / n)
+    return (float(max(0.0, (center - half_width) / denom)), float(min(1.0, (center + half_width) / denom)))
+
+
+def audit_outcome_purity(
+    df: pd.DataFrame,
+    raw_eval_col: str,
+    binary_outcome_col: str,
+    unknown_patterns: tuple[str, ...] | list[str] | None = None,
+    alpha: float = 0.05,
+) -> dict:
+    """Standalone parity helper matching ``medstat.data.clean.audit_outcome_purity``."""
+    if raw_eval_col not in df.columns or binary_outcome_col not in df.columns:
+        raise ValueError(f"Columns {raw_eval_col!r} / {binary_outcome_col!r} must exist in DataFrame.")
+    y_raw = df[binary_outcome_col]
+    y_valid = y_raw.notna()
+    y_num = pd.to_numeric(y_raw[y_valid], errors="raise")
+    if not set(y_num.unique().tolist()).issubset({0, 1, 0.0, 1.0}):
+        raise ValueError(f"Binary outcome {binary_outcome_col!r} must be strictly numeric 0/1.")
+    y_vals = y_num.astype(int)
+    eval_vals = df.loc[y_valid, raw_eval_col]
+    patterns = tuple(
+        p.lower()
+        for p in (
+            unknown_patterns
+            if unknown_patterns is not None
+            else ("ไม่ทราบ", "ไม่ได้ปรึกษา", "ไม่ได้ตรวจ", "รอปรึกษา", "unknown", "not evaluated", "unconsulted", "unverified", "missing")
+        )
+    )
+    neg_eval = eval_vals[y_vals == 0]
+    n_unknown = 0
+    matched = {}
+    for val in neg_eval:
+        if pd.isna(val):
+            n_unknown += 1
+            matched["<missing>"] = matched.get("<missing>", 0) + 1
+        else:
+            t = str(val).strip()
+            if not t or any(p in t.lower() for p in patterns):
+                n_unknown += 1
+                matched[t or "<blank>"] = matched.get(t or "<blank>", 0) + 1
+    n_total = int(len(y_vals))
+    n_pos = int((y_vals == 1).sum())
+    n_eval = n_total - n_unknown
+    return {
+        "n_total": n_total,
+        "n_positive": n_pos,
+        "n_confirmed_negative": int((y_vals == 0).sum()) - n_unknown,
+        "n_unknown_in_negative": n_unknown,
+        "is_composite_negative": n_unknown > 0,
+        "lower_bound": n_pos / n_total if n_total else float("nan"),
+        "lower_bound_ci": _wilson_score_ci(n_pos, n_total, alpha=alpha),
+        "evaluated_only": n_pos / n_eval if n_eval else float("nan"),
+        "evaluated_only_ci": _wilson_score_ci(n_pos, n_eval, alpha=alpha),
+        "upper_bound": (n_pos + n_unknown) / n_total if n_total else float("nan"),
+        "upper_bound_ci": _wilson_score_ci(n_pos + n_unknown, n_total, alpha=alpha),
+        "matched_unknown_tokens": matched,
+    }
+
+
+def audit_repeated_observations(df: pd.DataFrame, id_col: str) -> dict:
+    """Standalone parity helper matching ``medstat.data.clean.audit_repeated_observations``."""
+    if id_col not in df.columns:
+        raise ValueError(f"ID column {id_col!r} not found in DataFrame.")
+    ids = df[id_col]
+    n_miss = int(ids.isna().sum())
+    nn = ids.dropna()
+    n_unique = int(nn.nunique())
+    n_rep = int(len(nn)) - n_unique
+    counts = nn.value_counts() if len(nn) else pd.Series(dtype=int)
+    return {
+        "id_col": id_col,
+        "n_rows": int(len(df)),
+        "n_unique": n_unique,
+        "n_repeated_rows": n_rep,
+        "n_patients_with_repeats": int((counts > 1).sum()),
+        "n_missing_id": n_miss,
+        "max_visits_per_id": int(counts.max()) if len(counts) else 0,
+        "requires_first_visit_sensitivity": n_rep > 0,
+        "recommended_plan_delta": {"deduplicate_id": "first"} if n_rep > 0 else {},
+    }
 ```
 
 ---

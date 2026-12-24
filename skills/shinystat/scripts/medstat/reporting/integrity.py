@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -23,10 +24,341 @@ import pandas as pd
 
 from medstat._phi import PHI_PATTERNS, scan_identifier_columns
 from medstat.reporting.ir import (
+    FigureBlock,
+    HeadingBlock,
+    ParagraphBlock,
     ReportDocument,
     TableBlock,
 )
+from medstat.reporting.profiles import ManuscriptProfile, get_profile
 from medstat.reporting.provenance import hash_dataframe
+
+PLACEHOLDER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bversion\s+X{2,}\b", re.IGNORECASE), "Version placeholder"),
+    (re.compile(r"\b25X{2}\b"), "Thai Buddhist year placeholder"),
+    (re.compile(r"\bX{4,}\b"), "Repeated XXXX placeholder"),
+    (re.compile(r"\b(?:TODO|TBD|FIXME)\b"), "Editorial TODO/TBD/FIXME marker"),
+    (re.compile(r"\[ระบุ[^\]]*\]"), "Thai fill-in placeholder [ระบุ...]"),
+    (re.compile(r"\[insert[^\]]*\]", re.IGNORECASE), "English fill-in placeholder"),
+]
+
+_SOFTWARE_NAME_RE = re.compile(
+    r"\b(?:SPSS|Stata|SAS|Python|medstat|jamovi|JASP|GraphPad|Prism|MedCalc|R\s+(?:version|v\d|\d+\.\d+)|RStudio|Google\s+Sheets|Microsoft\s+Excel|Excel)\b",
+    re.IGNORECASE,
+)
+_GENERIC_THAI_SOFTWARE_RE = re.compile(r"โปรแกรมสำเร็จรูปทางสถิติ")
+_MORTALITY_TOKEN_RE = re.compile(
+    r"เสียชีวิต|ตาย|\bdead\b|\bdied\b|\bdeath\b|\bexpired\b|\bmortality\b",
+    re.IGNORECASE,
+)
+_RESULTS_MORTALITY_RE = re.compile(
+    r"เสียชีวิต|ตาย|\bdied\b|\bdeath\b|\bdeaths\b|\bexpired\b|\bmortality\b|\bin-hospital\s+death",
+    re.IGNORECASE,
+)
+_STAT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(%?)")
+_REF_LINE_RE = re.compile(r"^\d+\.\s+")
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+@dataclass
+class PolishAuditReport:
+    """Pre-submission manuscript polish & board-profile compliance report."""
+
+    profile_name: str
+    passed: bool
+    violations: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    placeholder_hits: list[str] = field(default_factory=list)
+    english_abstract_words: int | None = None
+    n_tables_and_figures: int = 0
+    n_references: int = 0
+
+
+def _collect_section_text(
+    doc: ReportDocument,
+    heading_pattern: re.Pattern[str],
+    stop_pattern: re.Pattern[str] | None = None,
+) -> str:
+    """Collect paragraph text under the first heading matching ``heading_pattern``."""
+    capturing = False
+    capture_level = 1
+    chunks: list[str] = []
+    for block in doc.blocks:
+        if isinstance(block, HeadingBlock):
+            if capturing:
+                if block.level <= capture_level or (
+                    stop_pattern and stop_pattern.search(block.text)
+                ):
+                    break
+                chunks.append(block.text)
+            elif heading_pattern.search(block.text):
+                capturing = True
+                capture_level = block.level
+        elif capturing and isinstance(block, ParagraphBlock):
+            chunks.append(block.text)
+    return "\n".join(chunks).strip()
+
+
+def _extract_stat_tokens(text: str) -> set[tuple[str, str]]:
+    """Extract normalized (number_str, unit_flag) pairs for bilingual abstract parity."""
+    tokens: set[tuple[str, str]] = set()
+    # Strip citation superscripts and bracketed citation anchors before counting stats
+    cleaned = re.sub(r"<sup\b[^>]*>.*?</sup>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"\[\^?\d+(?:\s*[,;\-–—]\s*\d+)*\]", " ", cleaned)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    for m in _STAT_NUM_RE.finditer(cleaned):
+        raw_num = m.group(1).replace(",", "")
+        pct_flag = m.group(2)
+        if not pct_flag:
+            # Skip standalone single-digit section/list counters at line start
+            start = m.start()
+            if start == 0 or cleaned[start - 1] == "\n":
+                if raw_num.isdigit() and len(raw_num) == 1:
+                    continue
+        try:
+            norm = str(int(raw_num)) if "." not in raw_num else raw_num.rstrip("0").rstrip(".")
+        except ValueError:
+            norm = raw_num
+        tokens.add((norm, pct_flag))
+    return tokens
+
+
+def _reconcile_bilingual_numbers(
+    en_tokens: set[tuple[str, str]],
+    th_tokens: set[tuple[str, str]],
+) -> tuple[list[str], list[str]]:
+    """Compare EN vs TH numeric tokens, treating BE (CE + 543) years as equivalent."""
+
+    def _matches(tok: tuple[str, str], pool: set[tuple[str, str]], offset: int) -> bool:
+        val, unit = tok
+        if (val, unit) in pool:
+            return True
+        if unit == "" and val.isdigit() and len(val) == 4:
+            yr = int(val)
+            if (str(yr + offset), "") in pool:
+                return True
+        return False
+
+    missing_in_th = sorted(
+        f"{v}{u}" for (v, u) in en_tokens if not _matches((v, u), th_tokens, 543)
+    )
+    missing_in_en = sorted(
+        f"{v}{u}" for (v, u) in th_tokens if not _matches((v, u), en_tokens, -543)
+    )
+    return missing_in_th, missing_in_en
+
+
+def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
+    """Check ``word/document.xml`` for any run with ``w:sz`` or ``w:szCs`` below ``min_pt``."""
+    violations: list[str] = []
+    min_half_pt = int(round(min_pt * 2))
+    with zipfile.ZipFile(docx_path, "r") as zf:
+        if "word/document.xml" not in zf.namelist():
+            return [f"DOCX archive '{docx_path.name}' missing word/document.xml."]
+        root = ET.fromstring(zf.read("word/document.xml"))
+    for run in root.iter(f"{_W_NS}r"):
+        rpr = run.find(f"{_W_NS}rPr")
+        if rpr is None:
+            continue
+        text_snippet = "".join(t.text or "" for t in run.iter(f"{_W_NS}t")).strip()
+        if not text_snippet:
+            continue
+        for tag in ("sz", "szCs"):
+            elem = rpr.find(f"{_W_NS}{tag}")
+            if elem is None:
+                continue
+            raw_val = elem.attrib.get(f"{_W_NS}val")
+            if raw_val and raw_val.isdigit() and int(raw_val) < min_half_pt:
+                pt_val = int(raw_val) / 2.0
+                violations.append(
+                    f"Font size violation in DOCX ({tag}={pt_val:g} pt < {min_pt:g} pt): "
+                    f"'{text_snippet[:40]}'"
+                )
+                break
+    return violations
+
+
+def audit_manuscript_polish(
+    doc: ReportDocument,
+    profile: str | ManuscriptProfile | None = None,
+    raw_df: pd.DataFrame | None = None,
+    crf_outcome_cols: Sequence[str] = (),
+    docx_path: str | Path | None = None,
+) -> PolishAuditReport:
+    """Audit a ``ReportDocument`` (and optional rendered DOCX / raw CRF DataFrame) for pre-submission polish."""
+    prof = get_profile(profile)
+    violations: list[str] = []
+    warnings: list[str] = []
+    placeholder_hits: list[str] = []
+
+    # 1. Placeholder scan across all text and table cells
+    scan_targets: list[tuple[str, str]] = [("title", doc.title)]
+    for b_idx, block in enumerate(doc.blocks):
+        if isinstance(block, (HeadingBlock, ParagraphBlock)):
+            scan_targets.append((f"block[{b_idx}]", block.text))
+        elif isinstance(block, TableBlock):
+            scan_targets.append((f"table:{block.caption}:caption", block.caption))
+            if block.footnote:
+                scan_targets.append((f"table:{block.caption}:footnote", block.footnote))
+            for col in block.df.columns:
+                scan_targets.append((f"table:{block.caption}:col", str(col)))
+                for val in block.df[col]:
+                    if pd.notna(val):
+                        scan_targets.append((f"table:{block.caption}:cell", str(val)))
+        elif isinstance(block, FigureBlock):
+            scan_targets.append((f"figure:{block.figure.caption}", block.figure.caption))
+
+    for loc, txt in scan_targets:
+        if not txt:
+            continue
+        for pat, label in PLACEHOLDER_PATTERNS:
+            for m in pat.finditer(txt):
+                hit = f"{label} ('{m.group(0)}') in {loc}"
+                placeholder_hits.append(hit)
+                violations.append(hit)
+
+    # 2. English abstract word-count & structured headings
+    en_abs_text = _collect_section_text(
+        doc,
+        re.compile(r"^(?:english\s+)?abstract\b", re.IGNORECASE),
+        re.compile(r"บทคัดย่อ|^(?:keywords|introduction|บทนำ)\b", re.IGNORECASE),
+    )
+    en_word_count: int | None = None
+    if en_abs_text:
+        heading_strip = en_abs_text
+        for h in prof.structured_abstract_headings_en:
+            if not re.search(rf"\b{re.escape(h)}\s*:", en_abs_text, re.IGNORECASE):
+                violations.append(
+                    f"English abstract missing structured heading '{h}:' ({prof.name})."
+                )
+            heading_strip = re.sub(
+                rf"\b{re.escape(h)}\s*:", " ", heading_strip, flags=re.IGNORECASE
+            )
+        en_word_count = len([w for w in heading_strip.split() if w.strip()])
+        if (
+            prof.english_abstract_max_words is not None
+            and en_word_count > prof.english_abstract_max_words
+        ):
+            violations.append(
+                f"English abstract has {en_word_count} words, exceeding {prof.name} "
+                f"limit of {prof.english_abstract_max_words} words."
+            )
+
+    # 3. Bilingual abstract headings & numeric parity (BE <-> CE aware)
+    if prof.require_bilingual_abstract:
+        th_abs_text = _collect_section_text(
+            doc,
+            re.compile(r"บทคัดย่อ"),
+            re.compile(r"^(?:abstract|คำสำคัญ|บทนำ|introduction)\b", re.IGNORECASE),
+        )
+        if not th_abs_text:
+            violations.append(
+                f"Thai abstract section ('บทคัดย่อ') missing under {prof.name}."
+            )
+        else:
+            for h_th in prof.structured_abstract_headings_th:
+                if h_th not in th_abs_text:
+                    violations.append(
+                        f"Thai abstract missing structured heading '{h_th}' ({prof.name})."
+                    )
+            if en_abs_text:
+                en_nums = _extract_stat_tokens(en_abs_text)
+                th_nums = _extract_stat_tokens(th_abs_text)
+                miss_th, miss_en = _reconcile_bilingual_numbers(en_nums, th_nums)
+                if miss_th:
+                    violations.append(
+                        f"Bilingual abstract numeric drift: missing in Thai abstract: {miss_th}"
+                    )
+                if miss_en:
+                    violations.append(
+                        f"Bilingual abstract numeric drift: missing in English abstract: {miss_en}"
+                    )
+
+    # 4. Named statistical software check in Methods
+    if prof.require_software_name_in_methods:
+        methods_text = _collect_section_text(
+            doc,
+            re.compile(r"^(?:statistical\s+)?methods?\b|วิธี(?:ดำเนินการ)?วิจัย|ระเบียบวิธีวิจัย", re.IGNORECASE),
+            re.compile(r"^(?:results?|discussion)\b|ผลการวิจัย|วิจารณ์", re.IGNORECASE),
+        )
+        if methods_text and not _SOFTWARE_NAME_RE.search(methods_text):
+            if _GENERIC_THAI_SOFTWARE_RE.search(methods_text) or methods_text:
+                violations.append(
+                    "Methods section lacks an explicit statistical software name "
+                    "(e.g., Python/medstat, R, Stata, SPSS, SAS)."
+                )
+
+    # 5. CRF / dataset critical endpoint completeness warning
+    results_text = _collect_section_text(
+        doc,
+        re.compile(r"^results?\b|ผลการวิจัย", re.IGNORECASE),
+        re.compile(r"^(?:discussion|conclusion)\b|วิจารณ์|สรุป", re.IGNORECASE),
+    )
+    if not results_text:
+        results_text = doc.extract_all_text()
+
+    if raw_df is not None and crf_outcome_cols:
+        for col in crf_outcome_cols:
+            if col not in raw_df.columns:
+                continue
+            series = raw_df[col].dropna()
+            if len(series) == 0:
+                continue
+            vc = series.value_counts()
+            for val, cnt in vc.items():
+                val_str = str(val)
+                if _MORTALITY_TOKEN_RE.search(val_str) and int(cnt) > 0:
+                    if not _RESULTS_MORTALITY_RE.search(results_text):
+                        warnings.append(
+                            f"CRF endpoint '{col}' contains {int(cnt)} '{val_str}' event(s) "
+                            "not mentioned in Results."
+                        )
+            if len(vc) == 1:
+                only_val = str(vc.index[0])
+                if len(only_val) >= 3 and only_val.lower() not in results_text.lower():
+                    warnings.append(
+                        f"CRF endpoint '{col}' has 100% '{only_val}' (n={int(vc.iloc[0])}) "
+                        "not mentioned in Results."
+                    )
+
+    # 6. Table/Figure and Reference caps
+    n_tables = sum(1 for b in doc.blocks if isinstance(b, TableBlock))
+    n_figures = sum(1 for b in doc.blocks if isinstance(b, FigureBlock))
+    n_tf = n_tables + n_figures
+    if prof.max_tables_and_figures is not None and n_tf > prof.max_tables_and_figures:
+        violations.append(
+            f"Combined tables + figures ({n_tf}) exceeds {prof.name} cap of {prof.max_tables_and_figures}."
+        )
+
+    ref_text = _collect_section_text(
+        doc,
+        re.compile(r"^(?:references?|bibliography)\b|เอกสารอ้างอิง", re.IGNORECASE),
+    )
+    n_refs = len(
+        [ln for ln in ref_text.splitlines() if _REF_LINE_RE.match(ln.strip())]
+    )
+    if prof.max_references is not None and n_refs > prof.max_references:
+        violations.append(
+            f"Reference count ({n_refs}) exceeds {prof.name} cap of {prof.max_references}."
+        )
+
+    # 7. Optional DOCX XML uniform font-size check
+    if docx_path is not None and prof.forbid_smaller_table_footnotes:
+        dp = Path(docx_path)
+        if not dp.is_file():
+            raise FileNotFoundError(f"DOCX file not found for polish audit: {dp}")
+        violations.extend(_audit_docx_min_font_size(dp, min_pt=prof.body_pt))
+
+    return PolishAuditReport(
+        profile_name=prof.name,
+        passed=len(violations) == 0,
+        violations=violations,
+        warnings=warnings,
+        placeholder_hits=placeholder_hits,
+        english_abstract_words=en_word_count,
+        n_tables_and_figures=n_tf,
+        n_references=n_refs,
+    )
 
 
 @dataclass
@@ -44,6 +376,7 @@ class IntegrityReport:
     agent_remediation: list[str] = field(default_factory=list)
     has_manifest: bool = False
     lineage_violations: list[str] = field(default_factory=list)
+    polish_violations: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         lines = [f"Integrity Audit: {'PASSED' if self.passed else 'FAILED'}"]
@@ -58,6 +391,12 @@ class IntegrityReport:
                 f"  [CRITICAL] Lineage / Provenance Violations: {len(self.lineage_violations)}"
             )
             for v in self.lineage_violations[:5]:
+                lines.append(f"    - {v}")
+        if self.polish_violations:
+            lines.append(
+                f"  [CRITICAL] Manuscript Polish Violations: {len(self.polish_violations)}"
+            )
+            for v in self.polish_violations[:5]:
                 lines.append(f"    - {v}")
         if self.untraced_numbers:
             lines.append(
@@ -783,6 +1122,10 @@ def verify_report_integrity(
     delivered_text: str | None = None,
     exported_files: Sequence[str | Path] | None = None,
     data: pd.DataFrame | None = None,
+    profile: str | ManuscriptProfile | None = None,
+    raw_df: pd.DataFrame | None = None,
+    crf_outcome_cols: Sequence[str] = (),
+    docx_path: str | Path | None = None,
 ) -> IntegrityReport:
     """
     Audits a ReportDocument and returns an IntegrityReport:
@@ -1487,14 +1830,31 @@ def verify_report_integrity(
                             f"{label} in lineage node '{node.node_id}': '{m}'"
                         )
 
+    polish_violations: list[str] = []
+    if profile is not None:
+        polish_report = audit_manuscript_polish(
+            doc,
+            profile=profile,
+            raw_df=raw_df,
+            crf_outcome_cols=crf_outcome_cols,
+            docx_path=docx_path,
+        )
+        polish_violations = polish_report.violations
+        warnings.extend(polish_report.warnings)
+
     passed = (
         (len(phi_violations) == 0)
         and has_causal_caveat
         and (len(untraced) == 0)
         and (len(lineage_violations) == 0)
+        and (len(polish_violations) == 0)
     )
 
     remediation_hints: list[str] = []
+    if polish_violations:
+        remediation_hints.append(
+            "Manuscript polish violation detected. Remediation: Resolve placeholders, abstract word limits/bilingual numeric drift, software naming, count caps, and DOCX font sizes."
+        )
     if phi_violations:
         remediation_hints.append(
             "PHI detected. Remediation: Strip or mask patient identifiers (HN, Thai ID, phone, patient names) before publishing."
@@ -1535,4 +1895,5 @@ def verify_report_integrity(
         agent_remediation=remediation_hints,
         has_manifest=has_manifest,
         lineage_violations=lineage_violations,
+        polish_violations=polish_violations,
     )

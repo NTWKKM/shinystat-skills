@@ -15,9 +15,16 @@ medstat.models.splines.fit_logistic_rcs(df, outcome, spline_var, covariates=None
 medstat.models.sensitivity.calculate_e_value(estimate, lower=None, upper=None, estimate_type='RR', rare_outcome=False) -> dict[str, Any]
 medstat.causal.iptw.compute_iptw_weights(df, treatment_col=None, covariates=None, estimand='ATE', stabilized=True, truncate_quantiles=(0.01, 0.99), ps_clip=(0.0001, 0.9999), treatment=None, truncation=None, ps_method='logistic') -> IPTWResult
 medstat.causal.iptw.fit_iptw_outcome_model(df, outcome_col, treatment_col=None, weights_col='iptw_weight', covariates=None, outcome_type='continuous', duration_col=None, robust_cov_type='HC1', treatment=None, model_type=None, event_col=None) -> dict[str, Any]
-medstat.reporting.integrity.verify_report_integrity(doc, allowed_untraced=None, study_design=None, delivered_text=None, exported_files=None, data=None) -> IntegrityReport
+medstat.reporting.integrity.verify_report_integrity(doc, allowed_untraced=None, study_design=None, delivered_text=None, exported_files=None, data=None, profile=None, raw_df=None, crf_outcome_cols=(), docx_path=None) -> IntegrityReport
+medstat.reporting.integrity.audit_manuscript_polish(doc, profile=None, raw_df=None, crf_outcome_cols=(), docx_path=None) -> PolishAuditReport
 medstat.reporting.renderers.render_html(doc, out_path) -> str
-medstat.reporting.renderers.render_docx(doc, out_path) -> str
+medstat.reporting.renderers.render_docx(doc, out_path, profile='ICMJE_LETTER') -> str
+medstat.reporting.renderers.pagination_qa.audit_docx_xml_structure(docx_path, profile=None) -> list[str]
+medstat.reporting.renderers.pagination_qa.audit_docx_pagination(docx_path, profile=None, pdf_renderer='auto') -> PaginationAuditResult
+medstat.reporting.profiles.get_profile(name=None) -> ManuscriptProfile
+medstat.data.clean.audit_outcome_purity(df, raw_eval_col, binary_outcome_col, unknown_patterns=None, alpha=0.05) -> OutcomePurityAudit
+medstat.data.clean.audit_repeated_observations(df, id_col) -> RepeatedObsAudit
+medstat.reporting.citations.audit_citations_for_profile(citations_verified, narrative_text='', profile=None, reference_lines=()) -> CitationProfileAudit
 medstat.reporting.renderers.render_markdown(doc, out_path, assets_dir_name='figures') -> str
 medstat.diagnostic.accuracy.calculate_2x2_metrics(tp, fp, fn, tn, ci=0.95) -> dict[str, Any]
 medstat.diagnostic.roc.calculate_roc_curve(y_true, y_score, pos_label=1) -> dict[str, Any]
@@ -31,7 +38,7 @@ medstat.models.survival.fit_survival_analysis_suite(df, duration_col, event_col,
 medstat.models.survival.schoenfeld_diagnostics(cph, df, time_transform='rank') -> dict[str, Any]
 medstat.data.missing.MICEImputer(n_imputations=5, max_iter=10, random_state=42, binary_cols=None)
 medstat.data.missing.pool_regression_results(models, model_type='linear', get_params=None, alpha=0.05) -> PooledRegressionResults
-medstat.reporting.table1.generate_table_one(df, strata=None, continuous_vars=None, categorical_vars=None, nonnormal_vars=None, include_smd=True, include_p=True, digits=1) -> pd.DataFrame
+medstat.reporting.table1.generate_table_one(df, strata=None, continuous_vars=None, categorical_vars=None, nonnormal_vars=None, include_smd=True, include_p=True, digits=1, optional_test_cols=None) -> pd.DataFrame
 medstat.agreement.icc.calculate_icc(df, targets, raters, ratings, icc_type=None, alpha=0.05) -> pd.DataFrame
 medstat.agreement.bland_altman.calculate_bland_altman(df, method1, method2, ci=0.95) -> dict[str, Any]
 medstat.meta.models.run_meta_analysis(df, method_re='DL', use_hksj=False, alpha=0.05, effect_col=None, se_col=None, study_col=None, model=None, method=None, exponentiate=None, **kwargs) -> dict[str, Any]
@@ -41,7 +48,7 @@ medstat.figures.html.survival.plot_dual_kaplan_meier(km_curves, risk_table=None,
 medstat.figures.agreement.plot_bland_altman(ba_data, units='mmHg', title='Bland-Altman Limits of Agreement', out_path='figures/bland_altman.png', target='docx', journal=None, canvas='manuscript', export_vector=True) -> FigureResult
 medstat.figures.roc.plot_roc_curve(roc_data, paired_roc_data=None, paired_p_value=None, title='Receiver Operating Characteristic (ROC) Curve', out_path='figures/roc_curve.png', target='docx', journal=None, canvas='manuscript', export_vector=True) -> FigureResult
 medstat.figures.retention.plot_retention_flow(retention_data, title='Participant Retention Flow Diagram (STROBE / CONSORT)', out_path='figures/retention_flow.png', target='docx', journal=None, canvas='manuscript') -> FigureResult
-medstat.reporting.ir.ReportDocument(title, authors=<factory>, date='', blocks=<factory>, results_dict=<factory>, institution='', study_design=None, manifest=None, lineage=None)
+medstat.reporting.ir.ReportDocument(title, authors=<factory>, date='', blocks=<factory>, results_dict=<factory>, institution='', study_design=None, manifest=None, lineage=None, cover_metadata=None)
 medstat.reporting.renderers.render_pptx(doc, out_path) -> str
 medstat.reporting.renderers.render_pdf(doc, out_path) -> str
 medstat.reporting.ir.ReportDocument.add_heading(text, level=1) -> ReportDocument

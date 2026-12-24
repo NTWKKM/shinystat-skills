@@ -12,10 +12,12 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from medstat._phi import assert_zero_phi_text
+from medstat.reporting.profiles import ManuscriptProfile, get_profile
 
 _DOI_PREFIX_RE = re.compile(
     r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", flags=re.IGNORECASE
@@ -671,3 +673,170 @@ def export_citations_viewer_audit(
         "n_fact_checks": len(payloads["fact_check"]) if payloads["fact_check"] else 0,
         "n_unresolved_citations": len(payloads["unresolved_citations"]),
     }
+
+
+_REVIEW_TITLE_RE = re.compile(
+    r"\b(?:narrative|literature|scoping)\s+review\b", re.IGNORECASE
+)
+_QUANT_CLAIM_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*%|\b(?:OR|aOR|HR|aHR|RR|aRR|AUC|AUROC|CI)\s*[=:]?\s*\d",
+    re.IGNORECASE,
+)
+_ABSTRACT_MARKER_RE = re.compile(r"\[abstract\]|\bSuppl(?:ement)?\b", re.IGNORECASE)
+_ABSTRACT_DISCLOSURE_RE = re.compile(r"\babstract\b|บทคัดย่อ", re.IGNORECASE)
+_SAMPLE_SIZE_DISCLOSURE_RE = re.compile(r"\b[nN]\s*=\s*\d+|\d+\s*(?:ราย|patients|subjects|participants)")
+_VANCOUVER_ISSUE_RE = re.compile(r"\b(?:19|20)\d{2}\s*;\s*\d+\s*\([^)]+\)\s*:")
+_ROYAL_GAZETTE_RE = re.compile(r"Royal\s+Gazette|ราชกิจจานุเบกษา", re.IGNORECASE)
+_GAZETTE_VOL_RE = re.compile(r"เล่ม\s*\d+|\bVol(?:ume)?\.?\s*\d+", re.IGNORECASE)
+_GAZETTE_PART_RE = re.compile(r"ตอน|\bPart\b|\bSect(?:ion)?\.?", re.IGNORECASE)
+_GAZETTE_PAGE_RE = re.compile(r"หน้า\s*\d+|\bp\.?\s*\d+|:\s*\d+", re.IGNORECASE)
+
+
+@dataclass
+class CitationProfileAudit:
+    """Profile-aware Gate #6 citation & evidence hygiene audit."""
+
+    profile_name: str
+    passed: bool
+    violations: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def _sentence_lookup_by_ref(narrative_text: str) -> dict[str, list[str]]:
+    """Map ``ref-<n>`` IDs to the narrative sentences citing them."""
+    mapping: dict[str, list[str]] = {}
+    if not narrative_text:
+        return mapping
+    for chunk in re.split(r"(?<=[.!?])\s+|\n+", narrative_text):
+        sent = chunk.strip()
+        if not sent:
+            continue
+        for match in _CITATION_ANCHOR_RE.finditer(sent):
+            expr = match.group(1) if match.group(1) is not None else match.group(2)
+            nums, _ = _expand_citation_numbers(expr)
+            for num in nums:
+                rid = f"ref-{num}"
+                mapping.setdefault(rid, []).append(sent)
+    return mapping
+
+
+def audit_citations_for_profile(
+    citations_verified: Sequence[Mapping[str, Any]],
+    narrative_text: str = "",
+    profile: str | ManuscriptProfile | None = None,
+    reference_lines: Sequence[str] = (),
+) -> CitationProfileAudit:
+    """Audit citations and formatted reference strings against a ``ManuscriptProfile``.
+
+    Checks:
+      1. Secondary-source review articles cited for specific quantitative estimates
+         (prompts primary-source unwrapping unless ``primary_meta_analysis=True``).
+      2. Conference ``[abstract]`` / ``(Suppl`` citations lacking explicit abstract
+         + sample-size disclosure in the citing narrative sentence.
+      3. Vancouver journal issue numbers when ``profile.vancouver_omit_issue_number``
+         is ``True`` (e.g. ``2023;80(11):1169-74``).
+      4. Royal Gazette (``ราชกิจจานุเบกษา``) completeness (Volume, Part/Section, Page).
+    """
+    prof = get_profile(profile)
+    violations: list[str] = []
+    warnings: list[str] = []
+    ref_sentences = _sentence_lookup_by_ref(narrative_text)
+
+    for idx, raw_ref in enumerate(citations_verified, start=1):
+        ref_id = _normalize_ref_id(raw_ref.get("id") or raw_ref.get("ref_id"), idx)
+        title = str(raw_ref.get("title", "") or "")
+        journal = str(raw_ref.get("journal", "") or "")
+        raw_text = str(raw_ref.get("raw_reference", "") or "")
+        volume = str(raw_ref.get("volume", "") or "")
+        pub_type = str(raw_ref.get("publication_type", "") or "").strip().lower()
+        combined = " ".join(p for p in (title, journal, volume, raw_text) if p)
+
+        # 1. Secondary review check
+        is_review = (
+            pub_type in {"review", "narrative_review", "literature_review"}
+            or bool(_REVIEW_TITLE_RE.search(title))
+        )
+        if is_review and not raw_ref.get("primary_meta_analysis", False):
+            citing_sents = ref_sentences.get(ref_id, [])
+            if any(_QUANT_CLAIM_RE.search(s) for s in citing_sents):
+                warnings.append(
+                    f"{ref_id}: Secondary review cited for a quantitative point estimate. "
+                    "Unwrap and cite the primary empirical cohort study before submission."
+                )
+
+        # 2. Conference abstract prior disclosure
+        if _ABSTRACT_MARKER_RE.search(combined):
+            citing_sents = ref_sentences.get(ref_id, [])
+            if citing_sents:
+                joined = " ".join(citing_sents)
+                has_abs_disc = bool(_ABSTRACT_DISCLOSURE_RE.search(joined))
+                has_n_disc = bool(_SAMPLE_SIZE_DISCLOSURE_RE.search(joined))
+                if not (has_abs_disc and has_n_disc):
+                    missing = []
+                    if not has_abs_disc:
+                        missing.append("abstract/บทคัดย่อ disclosure")
+                    if not has_n_disc:
+                        missing.append("sample size (n=...)")
+                    warnings.append(
+                        f"{ref_id}: Conference abstract prior missing {' and '.join(missing)} "
+                        "in the citing narrative."
+                    )
+
+        # 3. Vancouver issue-number check on raw_reference or volume
+        if prof.vancouver_omit_issue_number:
+            for m in _VANCOUVER_ISSUE_RE.finditer(raw_text):
+                token = m.group(0)
+                suggested = re.sub(r"\s*\([^)]+\)\s*", "", token)
+                violations.append(
+                    f"{ref_id}: Vancouver issue number '{token}' violates {prof.name} "
+                    f"(use '{suggested}')."
+                )
+            if "(" in volume and ")" in volume:
+                violations.append(
+                    f"{ref_id}: Volume field '{volume}' contains an issue number, violating {prof.name}."
+                )
+
+        # 4. Royal Gazette completeness
+        if _ROYAL_GAZETTE_RE.search(combined):
+            missing_parts = []
+            if not _GAZETTE_VOL_RE.search(combined):
+                missing_parts.append("Volume (เล่ม)")
+            if not _GAZETTE_PART_RE.search(combined):
+                missing_parts.append("Part/Section (ตอน)")
+            if not _GAZETTE_PAGE_RE.search(combined):
+                missing_parts.append("Page (หน้า)")
+            if missing_parts:
+                violations.append(
+                    f"{ref_id}: Incomplete Royal Gazette metadata — missing {', '.join(missing_parts)}."
+                )
+
+    for line_idx, line in enumerate(reference_lines, start=1):
+        if not line or not line.strip():
+            continue
+        if prof.vancouver_omit_issue_number:
+            for m in _VANCOUVER_ISSUE_RE.finditer(line):
+                token = m.group(0)
+                suggested = re.sub(r"\s*\([^)]+\)\s*", "", token)
+                violations.append(
+                    f"Reference line {line_idx}: Vancouver issue number '{token}' violates "
+                    f"{prof.name} (use '{suggested}')."
+                )
+        if _ROYAL_GAZETTE_RE.search(line):
+            missing_parts = []
+            if not _GAZETTE_VOL_RE.search(line):
+                missing_parts.append("Volume (เล่ม)")
+            if not _GAZETTE_PART_RE.search(line):
+                missing_parts.append("Part/Section (ตอน)")
+            if not _GAZETTE_PAGE_RE.search(line):
+                missing_parts.append("Page (หน้า)")
+            if missing_parts:
+                violations.append(
+                    f"Reference line {line_idx}: Incomplete Royal Gazette metadata — missing {', '.join(missing_parts)}."
+                )
+
+    return CitationProfileAudit(
+        profile_name=prof.name,
+        passed=len(violations) == 0,
+        violations=violations,
+        warnings=warnings,
+    )

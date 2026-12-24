@@ -59,6 +59,10 @@ Reached from `SKILL.md` (Pillars 2, 3, 5; **Output Alignment Gate `#5c`**; **Pol
   - **Optional `medical-terminology` MCP**: When the `medical-terminology` MCP server is available in the environment (including lazy-loaded schemas under `<appDataDir>/mcp/medical-terminology/` via `call_mcp_tool`), use it to validate medical terminology, standardized ontology codes (SNOMED CT, LOINC, RxNorm, ICD-10), and laboratory reference ranges.
   - Confirm that the cited paper's primary findings directly support the specific sentence in the manuscript.
   - **Anti-Phantom Citation Invariant**: Zero fabricated papers, hallucinated author lists, or synthetic DOIs. If a citation cannot be verified or its actual conclusions contradict the narrative statement, halt at Grilling Gate #6 to reconcile or replace the citation.
+  - **Primary-Source Unwrapping Rule**: Trace quantitative statistics (percentages, OR/HR/RR, AUC) quoted inside narrative or literature review articles back to the original empirical cohort study before citing. Secondary reviews may support conceptual framing only unless marked as a formal systematic meta-analysis.
+  - **Verbatim Published-Title Lock**: For non-English journals with official published English titles (e.g., ThaiJO/TCI), copy the exact published English title from CrossRef/ThaiJO — never back-translate the local-language title.
+  - **Abstract-Only Prior Disclosure**: Whenever a conference `[abstract]` or supplement prior is cited (e.g., sample-size calculation or Discussion benchmark) and full text is unavailable, explicitly disclose `"abstract"` / `"บทคัดย่อ"` and the prior's sample size (`n=...`) in the citing sentence.
+  - **Royal Gazette (`ราชกิจจานุเบกษา`) Completeness**: Require Volume (`เล่ม`), Part/Section (`ตอน`), and Page (`หน้า`) for every legal or government gazette citation.
 
 ---
 
@@ -85,6 +89,7 @@ Format the concluding **References** section strictly in the locked Journal Hous
 | **BMJ** | `...guidelines.<sup>1</sup>` | `1 Singer M, Deutschman CS, Seymour CW, et al. The Third International Consensus Definitions for Sepsis and Septic Shock (Sepsis-3). JAMA 2016;315:801-10. doi:10.1001/jama.2016.0287` |
 | **Clinical** | `...guidelines<sup>1</sup>` | `1. Singer, M. et al. The Third International Consensus Definitions for Sepsis and Septic Shock (Sepsis-3). JAMA 315, 801–810 (2016).` |
 | **OKABE_ITO** *(CVD-Safe Palette)* | `...guidelines.<sup>1</sup>` (reuses NEJM style) | `1. Singer M, Deutschman CS, Seymour CW, et al. The Third International Consensus Definitions for Sepsis and Septic Shock (Sepsis-3). JAMA 2016;315:801-10.` *(reuses NEJM format)* |
+| **THAI_BOARD_A4 / TCEP_THAI_2569** *(Manuscript Profile)* | `...guidelines.<sup>1</sup>` (Vancouver, 16 pt superscript) | `1. Singer M, Deutschman CS, Seymour CW, et al. The Third International Consensus Definitions for Sepsis and Septic Shock (Sepsis-3). JAMA 2016;315:801-10.` *(omit issue numbers; abbreviated page ranges; ≤ 30 refs)* |
 
 ---
 
@@ -288,4 +293,65 @@ def export_citations_viewer_audit(
         mp = out / manuscript_filename; mp.write_text(narrative_text, encoding="utf-8")
         args["manuscriptPath"] = _viewer_path(mp)
     return {"extraction_path": str(ep.resolve()), "verification_path": str(vp.resolve()), "fact_check_path": str(fcp.resolve()) if fcp else None, "manuscript_path": str(mp.resolve()) if mp else None, "load_audit_args": args, "n_references": len(refs), "n_fact_checks": len(fc) if fcp else 0, "n_unresolved_citations": len(unres)}
+
+
+def audit_citations_for_profile(citations_verified, narrative_text="", profile=None, reference_lines=()):
+    """Standalone parity helper matching ``medstat.reporting.citations.audit_citations_for_profile``."""
+    omit_issue = str(profile or "").strip().upper() in {"THAI_BOARD_A4", "TCEP_THAI_2569"}
+    prof_name = str(profile or "ICMJE_LETTER").strip().upper() or "ICMJE_LETTER"
+    violations, warnings = [], []
+    issue_re = re.compile(r"\b(?:19|20)\d{2}\s*;\s*\d+\s*\([^)]+\)\s*:")
+    gaz_re = re.compile(r"Royal\s+Gazette|ราชกิจจานุเบกษา", re.I)
+    vol_re, part_re, page_re = re.compile(r"เล่ม\s*\d+|\bVol(?:ume)?\.?\s*\d+", re.I), re.compile(r"ตอน|\bPart\b|\bSect(?:ion)?\.?", re.I), re.compile(r"หน้า\s*\d+|\bp\.?\s*\d+|:\s*\d+", re.I)
+    rev_re = re.compile(r"\b(?:narrative|literature|scoping)\s+review\b", re.I)
+    quant_re = re.compile(r"\d+(?:\.\d+)?\s*%|\b(?:OR|aOR|HR|aHR|RR|aRR|AUC|AUROC|CI)\s*[=:]?\s*\d", re.I)
+    abs_re = re.compile(r"\[abstract\]|\bSuppl(?:ement)?\b", re.I)
+    abs_disc_re = re.compile(r"\babstract\b|บทคัดย่อ", re.I)
+    n_disc_re = re.compile(r"\b[nN]\s*=\s*\d+|\d+\s*(?:ราย|patients|subjects|participants)")
+    ref_sents = {}
+    for chunk in re.split(r"(?<=[.!?])\s+|\n+", narrative_text or ""):
+        sent = chunk.strip()
+        if not sent: continue
+        for m in _CITATION_ANCHOR_RE.finditer(sent):
+            expr = m.group(1) if m.group(1) is not None else m.group(2)
+            for part in re.split(r"[,;]+", expr):
+                tok = part.strip()
+                if not tok: continue
+                rm = re.fullmatch(r"(\d+)\s*[-–—]\s*(\d+)", tok)
+                if rm:
+                    a, b = int(rm.group(1)), int(rm.group(2))
+                    if a <= b and (b - a) <= 50:
+                        for num in range(a, b + 1): ref_sents.setdefault(f"ref-{num}", []).append(sent)
+                elif tok.isdigit():
+                    ref_sents.setdefault(f"ref-{int(tok)}", []).append(sent)
+    for i, r in enumerate(citations_verified, 1):
+        rid = str(r.get("id") or r.get("ref_id") or f"ref-{i}").strip()
+        if rid.isdigit(): rid = f"ref-{int(rid)}"
+        title, journal, vol, raw = str(r.get("title", "") or ""), str(r.get("journal", "") or ""), str(r.get("volume", "") or ""), str(r.get("raw_reference", "") or "")
+        comb = " ".join(p for p in (title, journal, vol, raw) if p)
+        pub_t = str(r.get("publication_type", "") or "").strip().lower()
+        if (pub_t in {"review", "narrative_review", "literature_review"} or rev_re.search(title)) and not r.get("primary_meta_analysis", False):
+            if any(quant_re.search(s) for s in ref_sents.get(rid, [])):
+                warnings.append(f"{rid}: Secondary review cited for a quantitative point estimate. Unwrap primary cohort study.")
+        if abs_re.search(comb) and ref_sents.get(rid):
+            joined = " ".join(ref_sents[rid])
+            if not (abs_disc_re.search(joined) and n_disc_re.search(joined)):
+                warnings.append(f"{rid}: Conference abstract prior missing abstract/บทคัดย่อ and sample size (n=...) disclosure.")
+        if omit_issue:
+            for m in issue_re.finditer(raw):
+                violations.append(f"{rid}: Vancouver issue number '{m.group(0)}' violates {prof_name}.")
+            if "(" in vol and ")" in vol:
+                violations.append(f"{rid}: Volume field '{vol}' contains an issue number, violating {prof_name}.")
+        if gaz_re.search(comb):
+            miss = [lbl for rx, lbl in ((vol_re, "Volume (เล่ม)"), (part_re, "Part/Section (ตอน)"), (page_re, "Page (หน้า)")) if not rx.search(comb)]
+            if miss: violations.append(f"{rid}: Incomplete Royal Gazette metadata — missing {', '.join(miss)}.")
+    for idx, line in enumerate(reference_lines, 1):
+        if not line or not line.strip(): continue
+        if omit_issue:
+            for m in issue_re.finditer(line):
+                violations.append(f"Reference line {idx}: Vancouver issue number '{m.group(0)}' violates {prof_name}.")
+        if gaz_re.search(line):
+            miss = [lbl for rx, lbl in ((vol_re, "Volume (เล่ม)"), (part_re, "Part/Section (ตอน)"), (page_re, "Page (หน้า)")) if not rx.search(line)]
+            if miss: violations.append(f"Reference line {idx}: Incomplete Royal Gazette metadata — missing {', '.join(miss)}.")
+    return {"profile_name": prof_name, "passed": len(violations) == 0, "violations": violations, "warnings": warnings}
 ```

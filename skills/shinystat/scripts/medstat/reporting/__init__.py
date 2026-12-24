@@ -3,12 +3,17 @@ Publication Reporting, Table 1, and Narrative Generation Module.
 """
 
 from medstat.reporting.citations import (
+    CitationProfileAudit,
     Gate6CitationError,
+    audit_citations_for_profile,
     build_citations_viewer_payloads,
     export_citations_viewer_audit,
 )
 from medstat.reporting.integrity import (
+    PLACEHOLDER_PATTERNS,
     IntegrityReport,
+    PolishAuditReport,
+    audit_manuscript_polish,
     verify_report_integrity,
 )
 from medstat.reporting.ir import (
@@ -31,6 +36,14 @@ from medstat.reporting.narrative import (
     generate_riley_sample_size_narrative,
     generate_time_dependent_roc_narrative,
     validate_calibration_metrics,
+)
+from medstat.reporting.profiles import (
+    ICMJE_LETTER,
+    PROFILES,
+    TCEP_THAI_2569,
+    THAI_BOARD_A4,
+    ManuscriptProfile,
+    get_profile,
 )
 from medstat.reporting.provenance import (
     REPAIR_CAP,
@@ -115,6 +128,9 @@ __all__ = [
     "render_pdf",
     "verify_report_integrity",
     "IntegrityReport",
+    "PLACEHOLDER_PATTERNS",
+    "PolishAuditReport",
+    "audit_manuscript_polish",
     "REPAIR_CAP",
     "AnalysisLineage",
     "AnalysisNode",
@@ -128,6 +144,14 @@ __all__ = [
     "hash_plan",
     "plan_delta",
     "Gate6CitationError",
+    "CitationProfileAudit",
+    "audit_citations_for_profile",
     "build_citations_viewer_payloads",
     "export_citations_viewer_audit",
+    "ManuscriptProfile",
+    "ICMJE_LETTER",
+    "THAI_BOARD_A4",
+    "TCEP_THAI_2569",
+    "PROFILES",
+    "get_profile",
 ]

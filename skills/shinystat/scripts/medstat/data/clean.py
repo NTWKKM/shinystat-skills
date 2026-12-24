@@ -1165,6 +1165,257 @@ def standardize_categorical_outcome(
         return pd.Series(series.cat.codes.astype(int), index=series.index)
 
 
+DEFAULT_UNKNOWN_EVAL_PATTERNS: tuple[str, ...] = (
+    "ไม่ทราบ",
+    "ไม่ได้ปรึกษา",
+    "ไม่ได้ตรวจ",
+    "รอปรึกษา",
+    "unknown",
+    "not evaluated",
+    "unconsulted",
+    "unverified",
+    "missing",
+)
+
+
+@dataclass(frozen=True)
+class OutcomePurityAudit:
+    """Pre-flight audit for composite negative arms containing unverified/unknown rows."""
+
+    raw_eval_col: str
+    binary_outcome_col: str
+    n_total: int
+    n_positive: int
+    n_confirmed_negative: int
+    n_unknown_in_negative: int
+    is_composite_negative: bool
+    lower_bound: float
+    lower_bound_ci: tuple[float, float]
+    evaluated_only: float
+    evaluated_only_ci: tuple[float, float]
+    upper_bound: float
+    upper_bound_ci: tuple[float, float]
+    matched_unknown_tokens: dict[str, int]
+    remediation: list[str]
+    alpha: float = 0.05
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class RepeatedObsAudit:
+    """Pre-flight audit detecting repeated observations per participant/cluster ID."""
+
+    id_col: str
+    n_rows: int
+    n_unique: int
+    n_repeated_rows: int
+    n_patients_with_repeats: int
+    n_missing_id: int
+    max_visits_per_id: int
+    requires_first_visit_sensitivity: bool
+    recommended_plan_delta: dict[str, str]
+    warning: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _wilson_score_ci(k: float, n: float, alpha: float = 0.05) -> tuple[float, float]:
+    """Exact Wilson score confidence interval for a binomial proportion."""
+    if n <= 0 or np.isnan(k) or np.isnan(n):
+        return (float("nan"), float("nan"))
+    z = float(stats.norm.ppf(1.0 - alpha / 2.0))
+    p = float(k) / float(n)
+    denom = 1.0 + (z**2) / n
+    center = p + (z**2) / (2.0 * n)
+    half_width = z * np.sqrt((p * (1.0 - p) + (z**2) / (4.0 * n)) / n)
+    low = max(0.0, (center - half_width) / denom)
+    high = min(1.0, (center + half_width) / denom)
+    return (float(low), float(high))
+
+
+def audit_outcome_purity(
+    df: pd.DataFrame,
+    raw_eval_col: str,
+    binary_outcome_col: str,
+    unknown_patterns: Sequence[str] | None = None,
+    alpha: float = 0.05,
+) -> OutcomePurityAudit:
+    """Audit whether rows coded ``0`` in a binary outcome mix confirmed negatives with unverified rows.
+
+    Computes Manski / extreme-case prevalence bounds (lower, evaluated-only, upper)
+    with Wilson score confidence intervals at level ``1 - alpha``. Fails closed on
+    missing columns, non-numeric or non-0/1 binary outcomes, or invalid ``alpha``.
+    """
+    if raw_eval_col not in df.columns:
+        raise DataValidationError(
+            f"Evaluation status column {raw_eval_col!r} not found in DataFrame."
+        )
+    if binary_outcome_col not in df.columns:
+        raise DataValidationError(
+            f"Binary outcome column {binary_outcome_col!r} not found in DataFrame."
+        )
+    if not (0.0 < alpha < 1.0):
+        raise DataValidationError(f"alpha must lie in (0, 1), got {alpha!r}.")
+
+    y_raw = df[binary_outcome_col]
+    y_nonnull = y_raw.dropna()
+    if len(y_nonnull) > 0:
+        if pd.api.types.is_bool_dtype(y_nonnull):
+            raise DataValidationError(
+                f"Binary outcome column {binary_outcome_col!r} must be numeric 0/1, not bool."
+            )
+        try:
+            y_num = pd.to_numeric(y_nonnull, errors="raise")
+        except (TypeError, ValueError) as exc:
+            raise DataValidationError(
+                f"Binary outcome column {binary_outcome_col!r} must be strictly numeric 0/1."
+            ) from exc
+        unique_vals = set(y_num.unique().tolist())
+        if not unique_vals.issubset({0, 1, 0.0, 1.0}):
+            raise DataValidationError(
+                f"Binary outcome column {binary_outcome_col!r} must contain only 0 and 1, got {sorted(unique_vals)}."
+            )
+
+    y_valid_mask = y_raw.notna()
+    y_vals = pd.to_numeric(y_raw[y_valid_mask]).astype(int)
+    eval_vals = df.loc[y_valid_mask, raw_eval_col]
+
+    n_total = int(len(y_vals))
+    n_positive = int((y_vals == 1).sum())
+    neg_mask = y_vals == 0
+    neg_eval = eval_vals[neg_mask]
+
+    patterns = tuple(
+        str(p).strip().lower()
+        for p in (
+            unknown_patterns
+            if unknown_patterns is not None
+            else DEFAULT_UNKNOWN_EVAL_PATTERNS
+        )
+        if str(p).strip()
+    )
+
+    matched_tokens: dict[str, int] = {}
+    n_unknown_in_neg = 0
+    for val in neg_eval:
+        if pd.isna(val):
+            n_unknown_in_neg += 1
+            matched_tokens["<missing>"] = matched_tokens.get("<missing>", 0) + 1
+            continue
+        text = str(val).strip()
+        text_lower = text.lower()
+        if not text_lower or any(tok in text_lower for tok in patterns):
+            n_unknown_in_neg += 1
+            key = text if text else "<blank>"
+            matched_tokens[key] = matched_tokens.get(key, 0) + 1
+
+    n_confirmed_neg = int(neg_mask.sum()) - n_unknown_in_neg
+    is_composite = n_unknown_in_neg > 0
+
+    if n_total == 0:
+        lower_b = upper_b = eval_only = float("nan")
+        lower_ci = upper_ci = eval_ci = (float("nan"), float("nan"))
+    else:
+        lower_b = float(n_positive) / float(n_total)
+        lower_ci = _wilson_score_ci(n_positive, n_total, alpha=alpha)
+        upper_b = float(n_positive + n_unknown_in_neg) / float(n_total)
+        upper_ci = _wilson_score_ci(n_positive + n_unknown_in_neg, n_total, alpha=alpha)
+        n_eval = n_total - n_unknown_in_neg
+        if n_eval > 0:
+            eval_only = float(n_positive) / float(n_eval)
+            eval_ci = _wilson_score_ci(n_positive, n_eval, alpha=alpha)
+        else:
+            eval_only = float("nan")
+            eval_ci = (float("nan"), float("nan"))
+
+    remediation: list[str] = []
+    if is_composite:
+        remediation = [
+            f"Use a neutral negative-arm label (e.g., 'Not diagnosed as {binary_outcome_col}=1') "
+            f"because {n_unknown_in_neg} unverified/unknown rows are coded 0.",
+            f"Report extreme-case (Manski) prevalence bounds: lower={lower_b * 100:.1f}% "
+            f"({n_positive}/{n_total}), evaluated_only={eval_only * 100:.1f}% "
+            f"({n_positive}/{n_total - n_unknown_in_neg}), upper={upper_b * 100:.1f}% "
+            f"({n_positive + n_unknown_in_neg}/{n_total})."
+            if not np.isnan(eval_only)
+            else f"Report extreme-case prevalence bounds: lower={lower_b * 100:.1f}%, "
+            f"upper={upper_b * 100:.1f}% (no confirmed negatives).",
+            "Branch a confirmed_only sensitivity comparison (Case vs Confirmed Non-Case, excluding unknown rows).",
+        ]
+
+    return OutcomePurityAudit(
+        raw_eval_col=raw_eval_col,
+        binary_outcome_col=binary_outcome_col,
+        n_total=n_total,
+        n_positive=n_positive,
+        n_confirmed_negative=n_confirmed_neg,
+        n_unknown_in_negative=n_unknown_in_neg,
+        is_composite_negative=is_composite,
+        lower_bound=lower_b,
+        lower_bound_ci=lower_ci,
+        evaluated_only=eval_only,
+        evaluated_only_ci=eval_ci,
+        upper_bound=upper_b,
+        upper_bound_ci=upper_ci,
+        matched_unknown_tokens=matched_tokens,
+        remediation=remediation,
+        alpha=alpha,
+    )
+
+
+def audit_repeated_observations(
+    df: pd.DataFrame,
+    id_col: str,
+) -> RepeatedObsAudit:
+    """Audit whether ``id_col`` contains repeated observations violating independence."""
+    if id_col not in df.columns:
+        raise DataValidationError(f"ID column {id_col!r} not found in DataFrame.")
+
+    n_rows = int(len(df))
+    ids = df[id_col]
+    n_missing_id = int(ids.isna().sum())
+    nonnull_ids = ids.dropna()
+    n_unique = int(nonnull_ids.nunique())
+    n_valid_rows = int(len(nonnull_ids))
+    n_repeated = n_valid_rows - n_unique
+
+    if n_valid_rows > 0:
+        counts = nonnull_ids.value_counts()
+        n_patients_with_repeats = int((counts > 1).sum())
+        max_visits = int(counts.max())
+    else:
+        n_patients_with_repeats = 0
+        max_visits = 0
+
+    requires_sens = n_repeated > 0
+    recommended_delta = {"deduplicate_id": "first"} if requires_sens else {}
+    warning = (
+        f"Detected {n_repeated} repeated observation(s) across {n_patients_with_repeats} "
+        f"unique '{id_col}' value(s) ({n_valid_rows} non-missing rows / {n_unique} unique; "
+        f"max {max_visits} per ID). Naive Chi-square / Mann-Whitney tests violate independence; "
+        "branch a first-visit-only sensitivity node (plan_delta={'deduplicate_id': 'first'}) "
+        "or use GEE / cluster-robust variance."
+        if requires_sens
+        else None
+    )
+
+    return RepeatedObsAudit(
+        id_col=id_col,
+        n_rows=n_rows,
+        n_unique=n_unique,
+        n_repeated_rows=n_repeated,
+        n_patients_with_repeats=n_patients_with_repeats,
+        n_missing_id=n_missing_id,
+        max_visits_per_id=max_visits,
+        requires_first_visit_sensitivity=requires_sens,
+        recommended_plan_delta=recommended_delta,
+        warning=warning,
+    )
+
+
 __all__ = [
     "DataCleaningError",
     "DataValidationError",
@@ -1175,6 +1426,9 @@ __all__ = [
     "MissingnessAudit",
     "OutlierResult",
     "LittlesMCARResult",
+    "OutcomePurityAudit",
+    "RepeatedObsAudit",
+    "DEFAULT_UNKNOWN_EVAL_PATTERNS",
     "clean_numeric",
     "clean_numeric_vector",
     "detect_outliers",
@@ -1185,6 +1439,8 @@ __all__ = [
     "get_missing_summary_df",
     "check_missing_data_impact",
     "audit_missingness",
+    "audit_outcome_purity",
+    "audit_repeated_observations",
     "littles_mcar_test",
     "clean_dataframe",
     "get_cleaning_summary",
