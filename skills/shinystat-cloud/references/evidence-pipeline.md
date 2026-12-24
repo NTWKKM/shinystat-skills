@@ -303,13 +303,14 @@ def audit_citations_for_profile(citations_verified, narrative_text="", profile=N
     issue_re = re.compile(r"\b(?:19|20)\d{2}\s*;\s*\d+\s*\([^)]+\)\s*:")
     gaz_re = re.compile(r"Royal\s+Gazette|ราชกิจจานุเบกษา", re.I)
     vol_re, part_re, page_re = re.compile(r"เล่ม\s*\d+|\bVol(?:ume)?\.?\s*\d+", re.I), re.compile(r"ตอน|\bPart\b|\bSect(?:ion)?\.?", re.I), re.compile(r"หน้า\s*\d+|\bp\.?\s*\d+|:\s*\d+", re.I)
-    rev_re = re.compile(r"\b(?:narrative|literature|scoping)\s+review\b", re.I)
+    rev_re = re.compile(r"\b(?:narrative|literature|scoping|systematic)\s+review\b", re.I)
     quant_re = re.compile(r"\d+(?:\.\d+)?\s*%|\b(?:OR|aOR|HR|aHR|RR|aRR|AUC|AUROC|CI)\s*[=:]?\s*\d", re.I)
     abs_re = re.compile(r"\[abstract\]|\bSuppl(?:ement)?\b", re.I)
     abs_disc_re = re.compile(r"\babstract\b|บทคัดย่อ", re.I)
     n_disc_re = re.compile(r"\b[nN]\s*=\s*\d+|\d+\s*(?:ราย|patients|subjects|participants)")
     ref_sents = {}
-    for chunk in re.split(r"(?<=[.!?])\s+|\n+", narrative_text or ""):
+    _seg = _SENTENCE_SPLIT_RE.sub(lambda m: f"{m.group(1) or ''}\x1f", (narrative_text or "").strip())
+    for chunk in _seg.split("\x1f"):
         sent = chunk.strip()
         if not sent: continue
         for m in _CITATION_ANCHOR_RE.finditer(sent):
@@ -330,13 +331,17 @@ def audit_citations_for_profile(citations_verified, narrative_text="", profile=N
         title, journal, vol, raw = str(r.get("title", "") or ""), str(r.get("journal", "") or ""), str(r.get("volume", "") or ""), str(r.get("raw_reference", "") or "")
         comb = " ".join(p for p in (title, journal, vol, raw) if p)
         pub_t = str(r.get("publication_type", "") or "").strip().lower()
-        if (pub_t in {"review", "narrative_review", "literature_review"} or rev_re.search(title)) and not r.get("primary_meta_analysis", False):
+        if (pub_t in {"review", "narrative_review", "literature_review", "scoping_review", "systematic_review"} or rev_re.search(title)) and not r.get("primary_meta_analysis", False):
             if any(quant_re.search(s) for s in ref_sents.get(rid, [])):
                 warnings.append(f"{rid}: Secondary review cited for a quantitative point estimate. Unwrap primary cohort study.")
         if abs_re.search(comb) and ref_sents.get(rid):
-            joined = " ".join(ref_sents[rid])
-            if not (abs_disc_re.search(joined) and n_disc_re.search(joined)):
-                warnings.append(f"{rid}: Conference abstract prior missing abstract/บทคัดย่อ and sample size (n=...) disclosure.")
+            miss_disc = set()
+            for s in ref_sents[rid]:
+                if not abs_disc_re.search(s): miss_disc.add("abstract/บทคัดย่อ disclosure")
+                if not n_disc_re.search(s): miss_disc.add("sample size (n=...)")
+            if miss_disc:
+                ordered = [lbl for lbl in ("abstract/บทคัดย่อ disclosure", "sample size (n=...)") if lbl in miss_disc]
+                warnings.append(f"{rid}: Conference abstract prior missing {' and '.join(ordered)} in the citing narrative sentence.")
         if omit_issue:
             for m in issue_re.finditer(raw):
                 violations.append(f"{rid}: Vancouver issue number '{m.group(0)}' violates {prof_name}.")

@@ -46,6 +46,7 @@ class PaginationIssue:
         "orphan_page",
         "body_page_limit_exceeded",
         "xml_structure",
+        "conversion_failed",
     ]
     preview: str
 
@@ -121,12 +122,14 @@ def audit_docx_xml_structure(
                 f"Run missing <w:rFonts>: '{text.strip()[:30]}'"
             )
         else:
-            cs_font = rfonts.attrib.get(f"{_W_NS}cs")
-            if cs_font != prof.font_family:
-                violations.append(
-                    f"Run complex-script font w:cs={cs_font!r} != {prof.font_family!r}: "
-                    f"'{text.strip()[:30]}'"
-                )
+            for slot in ("ascii", "hAnsi", "eastAsia", "cs"):
+                slot_font = rfonts.attrib.get(f"{_W_NS}{slot}")
+                if slot_font != prof.font_family:
+                    violations.append(
+                        f"Run font w:{slot}={slot_font!r} != {prof.font_family!r}: "
+                        f"'{text.strip()[:30]}'"
+                    )
+                    break
         if min_half_pt > 0:
             for sz_tag in ("sz", "szCs"):
                 sz_el = rpr.find(f"{_W_NS}{sz_tag}")
@@ -139,19 +142,30 @@ def audit_docx_xml_structure(
                     )
                     break
 
-    # 3. Table header repeat + cantSplit
+    # 3. Table header repeat + cantSplit (check both presence and OOXML enabled state)
+    def _ooxml_bool_enabled(parent: ET.Element | None, tag: str) -> bool:
+        if parent is None:
+            return False
+        el = parent.find(f"{_W_NS}{tag}")
+        if el is None:
+            return False
+        val = el.attrib.get(f"{_W_NS}val")
+        if val is None:
+            return True
+        return val.strip().lower() not in {"0", "false", "off"}
+
     for t_idx, tbl in enumerate(root.iter(f"{_W_NS}tbl"), start=1):
         rows = tbl.findall(f"{_W_NS}tr")
         if not rows:
             continue
         for r_idx, tr in enumerate(rows):
             trpr = tr.find(f"{_W_NS}trPr")
-            if trpr is None or trpr.find(f"{_W_NS}cantSplit") is None:
+            if not _ooxml_bool_enabled(trpr, "cantSplit"):
                 violations.append(
-                    f"Table {t_idx} row {r_idx} missing <w:cantSplit/>."
+                    f"Table {t_idx} row {r_idx} missing enabled <w:cantSplit/>."
                 )
-            if r_idx == 0 and (trpr is None or trpr.find(f"{_W_NS}tblHeader") is None):
-                violations.append(f"Table {t_idx} row 0 missing <w:tblHeader/>.")
+            if r_idx == 0 and not _ooxml_bool_enabled(trpr, "tblHeader"):
+                violations.append(f"Table {t_idx} row 0 missing enabled <w:tblHeader/>.")
 
     # 4. Split-prone ASCII checkbox check
     for t_el in root.iter(f"{_W_NS}t"):
@@ -191,8 +205,7 @@ def _convert_docx_to_pdf(
         )
         if res.returncode == 0 and pdf_out.is_file():
             return pdf_out, "libreoffice"
-        if pdf_renderer == "libreoffice":
-            return None, "libreoffice_failed"
+        return None, "libreoffice_failed"
 
     if pdf_renderer == "word" and sys.platform == "darwin":
         pdf_out = tmp_dir / f"{docx_path.stem}.pdf"
@@ -263,6 +276,9 @@ def _audit_page_texts(
                 ln.strip() for ln in page_texts[idx + 1].splitlines() if ln.strip()
             ]
             next_head = next_lines[0] if next_lines else ""
+            # Exclude a valid first-page cover directly preceding the abstract
+            if idx == 0 and re.match(r"^(?:บทคัดย่อ|abstract)\b", next_head, re.IGNORECASE):
+                continue
             if _MAJOR_BREAK_RE.search(next_head):
                 kind: Literal["cover_overflow", "orphan_page"] = (
                     "cover_overflow" if idx == 1 else "orphan_page"
@@ -280,15 +296,26 @@ def _audit_page_texts(
     if profile.max_body_pages_th is not None:
         start_idx: int | None = None
         end_idx: int | None = None
+        _conclusion_heading_re = re.compile(
+            r"^(?:\d+(?:\.\d+)*\.?\s*)?(?:สรุปผล(?:การศึกษา|การวิจัย)|สรุป|conclusions?)\b",
+            re.IGNORECASE | re.MULTILINE,
+        )
+        _backmatter_heading_re = re.compile(
+            r"^(?:\d+(?:\.\d+)*\.?\s*)?(?:references?|bibliography|เอกสารอ้างอิง|appendix|ภาคผนวก)\b",
+            re.IGNORECASE | re.MULTILINE,
+        )
         for idx, text in enumerate(page_texts):
             if start_idx is None and "บทคัดย่อ" in text:
                 start_idx = idx
-            if start_idx is not None and re.search(
-                r"สรุปผล(?:การศึกษา|การวิจัย)|สรุป\b|conclusion\b",
-                text,
-                re.IGNORECASE,
-            ):
-                end_idx = idx
+            if start_idx is not None:
+                bm = _backmatter_heading_re.search(text)
+                cm = _conclusion_heading_re.search(text)
+                if bm is not None:
+                    if cm is not None and cm.start() < bm.start():
+                        end_idx = idx
+                    break
+                if cm is not None:
+                    end_idx = idx
         if start_idx is not None and end_idx is not None and end_idx >= start_idx:
             body_pages_th = (end_idx - start_idx) + 1
             if body_pages_th > profile.max_body_pages_th:
@@ -320,13 +347,23 @@ def audit_docx_pagination(
     with tempfile.TemporaryDirectory() as tmp:
         pdf_path, renderer = _convert_docx_to_pdf(dp, Path(tmp), pdf_renderer)
         if pdf_path is None:
+            conv_issues: list[PaginationIssue] = []
+            if renderer.endswith("_failed"):
+                conv_issues.append(
+                    PaginationIssue(
+                        page_num=0,
+                        line_count=0,
+                        kind="conversion_failed",
+                        preview=f"PDF conversion failed ({renderer}); pagination could not be verified.",
+                    )
+                )
             return PaginationAuditResult(
                 docx_path=str(dp.resolve()),
                 profile_name=prof.name,
                 renderer=renderer,
                 xml_passed=len(xml_violations) == 0,
                 xml_violations=xml_violations,
-                issues=[],
+                issues=conv_issues,
                 total_pages=None,
                 body_pages_th=None,
             )

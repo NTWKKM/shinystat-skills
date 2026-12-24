@@ -24,6 +24,7 @@ import pandas as pd
 
 from medstat._phi import PHI_PATTERNS, scan_identifier_columns
 from medstat.reporting.ir import (
+    CalloutBlock,
     FigureBlock,
     HeadingBlock,
     ParagraphBlock,
@@ -46,6 +47,10 @@ _SOFTWARE_NAME_RE = re.compile(
     r"\b(?:SPSS|Stata|SAS|Python|medstat|jamovi|JASP|GraphPad|Prism|MedCalc|R\s+(?:version|v\d|\d+\.\d+)|RStudio|Google\s+Sheets|Microsoft\s+Excel|Excel)\b",
     re.IGNORECASE,
 )
+_R_SOFTWARE_RE = re.compile(
+    r"(?:\b(?:using|with|in|via|by)\s+R(?=\s*(?:[.,;):]|$|\band\b|\bfor\b|\bsoftware\b|\bstatistical\b|\bprogramming\b|\bversion\b|\bv\d|\d))|"
+    r"\bR\s+(?:version|v\d|\d+\.\d+|software|statistical|environment|language|programming)\b)"
+)
 _GENERIC_THAI_SOFTWARE_RE = re.compile(r"โปรแกรมสำเร็จรูปทางสถิติ")
 _MORTALITY_TOKEN_RE = re.compile(
     r"เสียชีวิต|ตาย|\bdead\b|\bdied\b|\bdeath\b|\bexpired\b|\bmortality\b",
@@ -55,7 +60,30 @@ _RESULTS_MORTALITY_RE = re.compile(
     r"เสียชีวิต|ตาย|\bdied\b|\bdeath\b|\bdeaths\b|\bexpired\b|\bmortality\b|\bin-hospital\s+death",
     re.IGNORECASE,
 )
-_STAT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(%?)")
+_STAT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])([-−+]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(%?)")
+_YEAR_PREFIX_RE = re.compile(
+    r"(?:พ\.?\s*ศ\.?|ค\.?\s*ศ\.?|ปี(?:\s*พ\.?\s*ศ\.?|\s*งบประมาณ)?|B\.?E\.?|C\.?E\.?|A\.?D\.?|"
+    r"\b(?:year|in|from|between|since|until|through|during|to|"
+    r"January|February|March|April|May|June|July|August|September|October|November|December|"
+    r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)|"
+    r"มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม|"
+    r"ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.)\.?\s*$",
+    re.IGNORECASE,
+)
+_YEAR_RANGE_NEIGHBOR_RE = re.compile(
+    r"^\s*(?:[-–—]|to|ถึง)\s*(?:19\d{2}|20\d{2}|21\d{2}|24\d{2}|25\d{2}|26\d{2})\b",
+    re.IGNORECASE,
+)
+_YEAR_RANGE_PREV_RE = re.compile(
+    r"(?:\b(?:19\d{2}|20\d{2}|21\d{2}|24\d{2}|25\d{2}|26\d{2})\s*(?:[-–—]|to|ถึง)"
+    r"|\bbetween\s+(?:19\d{2}|20\d{2}|21\d{2}|24\d{2}|25\d{2}|26\d{2})\s+and)\s*$",
+    re.IGNORECASE,
+)
+_NON_YEAR_SUFFIX_RE = re.compile(
+    r"^\s*(?:patients?|subjects?|participants?|cases?|visits?|admissions?|records?|events?|deaths?|samples?|"
+    r"mg|ml|mcg|mmhg|ราย|คน|ครั้ง|ผู้ป่วย|ตัวอย่าง|ฉบับ)\b",
+    re.IGNORECASE,
+)
 _REF_LINE_RE = re.compile(r"^\d+\.\s+")
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -99,77 +127,225 @@ def _collect_section_text(
     return "\n".join(chunks).strip()
 
 
-def _extract_stat_tokens(text: str) -> set[tuple[str, str]]:
-    """Extract normalized (number_str, unit_flag) pairs for bilingual abstract parity."""
+def _extract_stat_tokens_with_years(
+    text: str,
+) -> tuple[set[tuple[str, str]], set[str]]:
+    """Extract normalized (signed_number_str, unit_flag) pairs and identified year strings."""
     tokens: set[tuple[str, str]] = set()
+    year_tokens: set[str] = set()
     # Strip citation superscripts and bracketed citation anchors before counting stats
     cleaned = re.sub(r"<sup\b[^>]*>.*?</sup>", " ", text, flags=re.IGNORECASE | re.DOTALL)
     cleaned = re.sub(r"\[\^?\d+(?:\s*[,;\-–—]\s*\d+)*\]", " ", cleaned)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     for m in _STAT_NUM_RE.finditer(cleaned):
-        raw_num = m.group(1).replace(",", "")
+        raw_num = m.group(1).replace(",", "").replace("−", "-")
         pct_flag = m.group(2)
-        if not pct_flag:
+        sign = ""
+        if raw_num.startswith("-"):
+            sign = "-"
+            unsigned = raw_num[1:]
+        elif raw_num.startswith("+"):
+            unsigned = raw_num[1:]
+        else:
+            unsigned = raw_num
+        if not pct_flag and not sign:
             # Skip standalone single-digit section/list counters at line start
             start = m.start()
             if start == 0 or cleaned[start - 1] == "\n":
-                if raw_num.isdigit() and len(raw_num) == 1:
+                if unsigned.isdigit() and len(unsigned) == 1:
                     continue
         try:
-            norm = str(int(raw_num)) if "." not in raw_num else raw_num.rstrip("0").rstrip(".")
+            norm_unsigned = (
+                str(int(unsigned))
+                if "." not in unsigned
+                else unsigned.rstrip("0").rstrip(".")
+            )
         except ValueError:
-            norm = raw_num
+            norm_unsigned = unsigned
+        if norm_unsigned in ("0", ""):
+            norm = "0"
+        else:
+            norm = f"{sign}{norm_unsigned}"
         tokens.add((norm, pct_flag))
+
+        # Identify explicit calendar years (CE 1900-2150 or BE 2443-2693) from local context
+        if not pct_flag and not sign and norm.isdigit() and len(norm) == 4:
+            yr = int(norm)
+            if (1900 <= yr <= 2150) or (2443 <= yr <= 2693):
+                prefix = cleaned[max(0, m.start() - 32) : m.start()]
+                suffix = cleaned[m.end() : min(len(cleaned), m.end() + 28)]
+                if not _NON_YEAR_SUFFIX_RE.match(suffix):
+                    is_paren_year = prefix.rstrip().endswith("(") and suffix.lstrip().startswith(")")
+                    if (
+                        _YEAR_PREFIX_RE.search(prefix)
+                        or _YEAR_RANGE_NEIGHBOR_RE.match(suffix)
+                        or _YEAR_RANGE_PREV_RE.search(prefix)
+                        or is_paren_year
+                    ):
+                        year_tokens.add(norm)
+    return tokens, year_tokens
+
+
+def _extract_stat_tokens(text: str) -> set[tuple[str, str]]:
+    """Extract normalized (number_str, unit_flag) pairs for bilingual abstract parity."""
+    tokens, _ = _extract_stat_tokens_with_years(text)
     return tokens
 
 
 def _reconcile_bilingual_numbers(
     en_tokens: set[tuple[str, str]],
     th_tokens: set[tuple[str, str]],
+    en_years: set[str] | None = None,
+    th_years: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Compare EN vs TH numeric tokens, treating BE (CE + 543) years as equivalent."""
+    """Compare EN vs TH numeric tokens, treating identified BE (CE + 543) years as equivalent."""
 
-    def _matches(tok: tuple[str, str], pool: set[tuple[str, str]], offset: int) -> bool:
+    def _matches(
+        tok: tuple[str, str],
+        pool: set[tuple[str, str]],
+        offset: int,
+        src_years: set[str] | None,
+        dst_years: set[str] | None,
+    ) -> bool:
         val, unit = tok
         if (val, unit) in pool:
             return True
-        if unit == "" and val.isdigit() and len(val) == 4:
-            yr = int(val)
-            if (str(yr + offset), "") in pool:
+        if (
+            unit == ""
+            and val.isdigit()
+            and len(val) == 4
+            and src_years is not None
+            and dst_years is not None
+            and val in src_years
+        ):
+            mapped = str(int(val) + offset)
+            if mapped in dst_years and (mapped, "") in pool:
                 return True
         return False
 
     missing_in_th = sorted(
-        f"{v}{u}" for (v, u) in en_tokens if not _matches((v, u), th_tokens, 543)
+        f"{v}{u}"
+        for (v, u) in en_tokens
+        if not _matches((v, u), th_tokens, 543, en_years, th_years)
     )
     missing_in_en = sorted(
-        f"{v}{u}" for (v, u) in th_tokens if not _matches((v, u), en_tokens, -543)
+        f"{v}{u}"
+        for (v, u) in th_tokens
+        if not _matches((v, u), en_tokens, -543, th_years, en_years)
     )
     return missing_in_th, missing_in_en
 
 
+def _parse_styles_font_sizes(
+    styles_xml: bytes | None,
+) -> tuple[dict[str, tuple[str | None, dict[str, int]]], dict[str, int], str | None]:
+    """Parse ``word/styles.xml`` into styles, docDefaults, and default paragraph style ID."""
+    styles: dict[str, tuple[str | None, dict[str, int]]] = {}
+    doc_defaults: dict[str, int] = {}
+    default_para_style: str | None = None
+    if not styles_xml:
+        return styles, doc_defaults, default_para_style
+    sroot = ET.fromstring(styles_xml)
+    dd_rpr = sroot.find(f".//{_W_NS}docDefaults/{_W_NS}rPrDefault/{_W_NS}rPr")
+    if dd_rpr is not None:
+        for tag in ("sz", "szCs"):
+            el = dd_rpr.find(f"{_W_NS}{tag}")
+            raw = el.attrib.get(f"{_W_NS}val") if el is not None else None
+            if raw and raw.isdigit():
+                doc_defaults[tag] = int(raw)
+    for st in sroot.findall(f"{_W_NS}style"):
+        sid = st.attrib.get(f"{_W_NS}styleId")
+        if not sid:
+            continue
+        if (
+            default_para_style is None
+            and st.attrib.get(f"{_W_NS}type") == "paragraph"
+            and str(st.attrib.get(f"{_W_NS}default", "")).strip().lower() in {"1", "true"}
+        ):
+            default_para_style = sid
+        based_el = st.find(f"{_W_NS}basedOn")
+        based_on = based_el.attrib.get(f"{_W_NS}val") if based_el is not None else None
+        rpr = st.find(f"{_W_NS}rPr")
+        sizes: dict[str, int] = {}
+        if rpr is not None:
+            for tag in ("sz", "szCs"):
+                el = rpr.find(f"{_W_NS}{tag}")
+                raw = el.attrib.get(f"{_W_NS}val") if el is not None else None
+                if raw and raw.isdigit():
+                    sizes[tag] = int(raw)
+        styles[sid] = (based_on, sizes)
+    return styles, doc_defaults, default_para_style
+
+
+def _resolve_style_sz(
+    style_id: str | None,
+    tag: str,
+    styles: dict[str, tuple[str | None, dict[str, int]]],
+) -> int | None:
+    seen: set[str] = set()
+    cur = style_id
+    while cur and cur not in seen and cur in styles:
+        seen.add(cur)
+        based_on, sizes = styles[cur]
+        if tag in sizes:
+            return sizes[tag]
+        cur = based_on
+    return None
+
+
 def _audit_docx_min_font_size(docx_path: Path, min_pt: float) -> list[str]:
-    """Check ``word/document.xml`` for any run with ``w:sz`` or ``w:szCs`` below ``min_pt``."""
+    """Check ``word/document.xml`` (with ``styles.xml`` inheritance) for runs below ``min_pt``."""
     violations: list[str] = []
     min_half_pt = int(round(min_pt * 2))
     with zipfile.ZipFile(docx_path, "r") as zf:
         if "word/document.xml" not in zf.namelist():
             return [f"DOCX archive '{docx_path.name}' missing word/document.xml."]
         root = ET.fromstring(zf.read("word/document.xml"))
+        styles_xml = zf.read("word/styles.xml") if "word/styles.xml" in zf.namelist() else None
+    styles, doc_defaults, default_para_style = _parse_styles_font_sizes(styles_xml)
+
+    parent_map = {child: parent for parent in root.iter() for child in parent}
     for run in root.iter(f"{_W_NS}r"):
-        rpr = run.find(f"{_W_NS}rPr")
-        if rpr is None:
-            continue
         text_snippet = "".join(t.text or "" for t in run.iter(f"{_W_NS}t")).strip()
         if not text_snippet:
             continue
+        rpr = run.find(f"{_W_NS}rPr")
+        rstyle_el = rpr.find(f"{_W_NS}rStyle") if rpr is not None else None
+        rstyle_id = rstyle_el.attrib.get(f"{_W_NS}val") if rstyle_el is not None else None
+
+        # Locate containing paragraph style for inheritance resolution
+        pstyle_id: str | None = None
+        cur = parent_map.get(run)
+        while cur is not None:
+            if cur.tag == f"{_W_NS}p":
+                ppr = cur.find(f"{_W_NS}pPr")
+                ps_el = ppr.find(f"{_W_NS}pStyle") if ppr is not None else None
+                pstyle_id = ps_el.attrib.get(f"{_W_NS}val") if ps_el is not None else None
+                break
+            cur = parent_map.get(cur)
+
         for tag in ("sz", "szCs"):
-            elem = rpr.find(f"{_W_NS}{tag}")
-            if elem is None:
-                continue
-            raw_val = elem.attrib.get(f"{_W_NS}val")
-            if raw_val and raw_val.isdigit() and int(raw_val) < min_half_pt:
-                pt_val = int(raw_val) / 2.0
+            resolved: int | None = None
+            if rpr is not None:
+                elem = rpr.find(f"{_W_NS}{tag}")
+                raw_val = elem.attrib.get(f"{_W_NS}val") if elem is not None else None
+                if raw_val and raw_val.isdigit():
+                    resolved = int(raw_val)
+            if resolved is None:
+                resolved = _resolve_style_sz(rstyle_id, tag, styles)
+            if resolved is None:
+                resolved = _resolve_style_sz(pstyle_id or default_para_style, tag, styles)
+            if resolved is None:
+                resolved = doc_defaults.get(tag)
+
+            if resolved is None:
+                violations.append(
+                    f"Unverifiable font size in DOCX (missing/unresolvable {tag} for "
+                    f"min {min_pt:g} pt): '{text_snippet[:40]}'"
+                )
+                break
+            if resolved < min_half_pt:
+                pt_val = resolved / 2.0
                 violations.append(
                     f"Font size violation in DOCX ({tag}={pt_val:g} pt < {min_pt:g} pt): "
                     f"'{text_snippet[:40]}'"
@@ -191,10 +367,21 @@ def audit_manuscript_polish(
     warnings: list[str] = []
     placeholder_hits: list[str] = []
 
-    # 1. Placeholder scan across all text and table cells
+    # 1. Placeholder scan across all displayed text, metadata, callouts, and table cells
     scan_targets: list[tuple[str, str]] = [("title", doc.title)]
+    for a_idx, author in enumerate(doc.authors):
+        if author:
+            scan_targets.append((f"authors[{a_idx}]", str(author)))
+    if doc.date:
+        scan_targets.append(("date", str(doc.date)))
+    if doc.institution:
+        scan_targets.append(("institution", str(doc.institution)))
+    if doc.cover_metadata:
+        for ck, cv in doc.cover_metadata.items():
+            if cv:
+                scan_targets.append((f"cover_metadata:{ck}", str(cv)))
     for b_idx, block in enumerate(doc.blocks):
-        if isinstance(block, (HeadingBlock, ParagraphBlock)):
+        if isinstance(block, (HeadingBlock, ParagraphBlock, CalloutBlock)):
             scan_targets.append((f"block[{b_idx}]", block.text))
         elif isinstance(block, TableBlock):
             scan_targets.append((f"table:{block.caption}:caption", block.caption))
@@ -207,6 +394,9 @@ def audit_manuscript_polish(
                         scan_targets.append((f"table:{block.caption}:cell", str(val)))
         elif isinstance(block, FigureBlock):
             scan_targets.append((f"figure:{block.figure.caption}", block.figure.caption))
+            alt_text = getattr(block.figure, "alt_text", None)
+            if alt_text:
+                scan_targets.append((f"figure:{block.figure.caption}:alt_text", str(alt_text)))
 
     for loc, txt in scan_targets:
         if not txt:
@@ -243,6 +433,10 @@ def audit_manuscript_polish(
                 f"English abstract has {en_word_count} words, exceeding {prof.name} "
                 f"limit of {prof.english_abstract_max_words} words."
             )
+    elif prof.require_bilingual_abstract:
+        violations.append(
+            f"English abstract section ('Abstract') missing under {prof.name}."
+        )
 
     # 3. Bilingual abstract headings & numeric parity (BE <-> CE aware)
     if prof.require_bilingual_abstract:
@@ -262,9 +456,11 @@ def audit_manuscript_polish(
                         f"Thai abstract missing structured heading '{h_th}' ({prof.name})."
                     )
             if en_abs_text:
-                en_nums = _extract_stat_tokens(en_abs_text)
-                th_nums = _extract_stat_tokens(th_abs_text)
-                miss_th, miss_en = _reconcile_bilingual_numbers(en_nums, th_nums)
+                en_nums, en_years = _extract_stat_tokens_with_years(en_abs_text)
+                th_nums, th_years = _extract_stat_tokens_with_years(th_abs_text)
+                miss_th, miss_en = _reconcile_bilingual_numbers(
+                    en_nums, th_nums, en_years=en_years, th_years=th_years
+                )
                 if miss_th:
                     violations.append(
                         f"Bilingual abstract numeric drift: missing in Thai abstract: {miss_th}"
@@ -281,14 +477,16 @@ def audit_manuscript_polish(
             re.compile(r"^(?:statistical\s+)?methods?\b|วิธี(?:ดำเนินการ)?วิจัย|ระเบียบวิธีวิจัย", re.IGNORECASE),
             re.compile(r"^(?:results?|discussion)\b|ผลการวิจัย|วิจารณ์", re.IGNORECASE),
         )
-        if methods_text and not _SOFTWARE_NAME_RE.search(methods_text):
+        if methods_text and not (
+            _SOFTWARE_NAME_RE.search(methods_text) or _R_SOFTWARE_RE.search(methods_text)
+        ):
             if _GENERIC_THAI_SOFTWARE_RE.search(methods_text) or methods_text:
                 violations.append(
                     "Methods section lacks an explicit statistical software name "
                     "(e.g., Python/medstat, R, Stata, SPSS, SAS)."
                 )
 
-    # 5. CRF / dataset critical endpoint completeness warning
+    # 5. CRF / dataset critical endpoint completeness warning (PHI-safe: no raw cell echo)
     results_text = _collect_section_text(
         doc,
         re.compile(r"^results?\b|ผลการวิจัย", re.IGNORECASE),
@@ -305,20 +503,22 @@ def audit_manuscript_polish(
             if len(series) == 0:
                 continue
             vc = series.value_counts()
-            for val, cnt in vc.items():
-                val_str = str(val)
-                if _MORTALITY_TOKEN_RE.search(val_str) and int(cnt) > 0:
-                    if not _RESULTS_MORTALITY_RE.search(results_text):
-                        warnings.append(
-                            f"CRF endpoint '{col}' contains {int(cnt)} '{val_str}' event(s) "
-                            "not mentioned in Results."
-                        )
+            mort_total = sum(
+                int(cnt)
+                for val, cnt in vc.items()
+                if _MORTALITY_TOKEN_RE.search(str(val)) and int(cnt) > 0
+            )
+            if mort_total > 0 and not _RESULTS_MORTALITY_RE.search(results_text):
+                warnings.append(
+                    f"CRF endpoint '{col}' contains {mort_total} mortality/death event(s) "
+                    "not mentioned in Results."
+                )
             if len(vc) == 1:
                 only_val = str(vc.index[0])
                 if len(only_val) >= 3 and only_val.lower() not in results_text.lower():
                     warnings.append(
-                        f"CRF endpoint '{col}' has 100% '{only_val}' (n={int(vc.iloc[0])}) "
-                        "not mentioned in Results."
+                        f"CRF endpoint '{col}' has a 100% uniform non-missing outcome "
+                        f"(n={int(vc.iloc[0])}) not mentioned in Results."
                     )
 
     # 6. Table/Figure and Reference caps

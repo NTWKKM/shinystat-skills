@@ -104,3 +104,32 @@ def test_clean_tcep_references_and_complete_gazette_pass():
         profile="ICMJE_LETTER",
     )
     assert res_icmje.passed is True
+
+
+def test_systematic_review_post_punct_citation_and_per_sentence_abstract_disclosure():
+    cits = [
+        {
+            "id": "ref-1",
+            "title": "A systematic review of treatment outcomes",
+            "raw_reference": "Kim S. A systematic review of treatment outcomes. J Clin 2023;10:1-9.",
+        },
+        {
+            "id": "ref-2",
+            "title": "Conference cohort findings [abstract]",
+            "raw_reference": "Lee T. Findings [abstract]. Ann Med 2023;5:S2.",
+        },
+    ]
+    # Citation after period + split abstract/n disclosures across two sentences
+    narrative = (
+        "Prevalence was 25%. [1] "
+        "An abstract reported prevalence [2]. A separate analysis included n=200 [2]."
+    )
+    res = audit_citations_for_profile(cits, narrative_text=narrative, profile="TCEP_THAI_2569")
+    assert any("ref-1: Secondary review" in w for w in res.warnings)
+    assert any("ref-2: Conference abstract prior" in w for w in res.warnings)
+
+    # Cloud parity matches engine warnings
+    cloud_fn = _load_cloud_citation_audit()
+    c_res = cloud_fn(cits, narrative_text=narrative, profile="TCEP_THAI_2569")
+    assert any("ref-1: Secondary review" in w for w in c_res["warnings"])
+    assert any("ref-2: Conference abstract prior" in w for w in c_res["warnings"])

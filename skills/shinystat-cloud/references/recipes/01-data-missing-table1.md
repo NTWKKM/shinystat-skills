@@ -290,7 +290,7 @@ def generate_table_one(
             g_obs = obs[obs[strata] == g][var].astype(float)
             n_g = len(g_obs)
             n_p = int((g_obs == 1.0).sum())
-            pos_row[col_labels[g]] = f"{n_p}/{n_g} ({(n_p / n_g * 100.0):.1f}%)" if n_g > 0 else "0/0 (0.0%)"
+            pos_row[col_labels[g]] = f"{n_p}/{n_g} ({(n_p / n_g * 100.0):.1f}%)" if n_g > 0 else "0/0 (—)"
         ct_p = pd.crosstab((obs[var].astype(float) == 1.0).astype(int), obs[strata])
         p_pos = np.nan
         if ct_p.size > 0 and min(ct_p.shape) >= 2:

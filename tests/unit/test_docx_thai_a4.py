@@ -141,3 +141,77 @@ def test_pagination_page_text_auditor_detects_orphans_and_page_limit():
     assert "orphan_page" in kinds
     assert "body_page_limit_exceeded" in kinds
     assert body_pages is not None and body_pages > 20
+
+
+def test_pagination_excludes_valid_cover_and_ignores_conclusion_in_references(tmp_path):
+    # Valid 2-line cover directly before บทคัดย่อ + 20-page body + "conclusion" inside References
+    pages = (
+        ["Title line 1\nAuthor line 2"]
+        + ["บทคัดย่อ\n" + "\n".join(f"L{i}" for i in range(15))]
+        + ["Body page\n" * 15] * 18
+        + ["สรุปผลการศึกษา\n" + "\n".join(f"Summary line {i}." for i in range(10))]
+        + ["References\n1. Smith A. A conclusion of prior work. J Med 2024;1:1-5."]
+        + ["2. Jones B. Another conclusion study. J Med 2024;2:1-5."]
+    )
+    issues, body_pages = _audit_page_texts(pages, TCEP_THAI_2569)
+    assert issues == [], issues
+    assert body_pages == 20
+
+    # Conclusion followed by References on the same page still counts that final body page
+    same_page = (
+        ["Title line 1\nAuthor line 2"]
+        + ["บทคัดย่อ\n" + "\n".join(f"L{i}" for i in range(15))]
+        + ["Body page\n" * 15] * 19
+        + ["สรุปผลการศึกษา\nFinal summary.\nReferences\n1. Ref A."]
+    )
+    issues_sp, body_pages_sp = _audit_page_texts(same_page, TCEP_THAI_2569)
+    assert body_pages_sp == 21
+    assert any(i.kind == "body_page_limit_exceeded" for i in issues_sp)
+
+
+def test_xml_audit_checks_all_font_slots_ooxml_bool_and_inherited_sizes(tmp_path, monkeypatch):
+    import zipfile
+
+    import medstat.reporting.renderers.pagination_qa as pqa
+
+    doc = _build_full_tcep_report()
+    out_docx = tmp_path / "mutated.docx"
+    render_docx(doc, out_docx, profile="TCEP_THAI_2569")
+
+    # Mutate XML: disable cantSplit with w:val="0" and change w:ascii font
+    bad_docx = tmp_path / "bad_xml.docx"
+    with zipfile.ZipFile(out_docx, "r") as zin, zipfile.ZipFile(bad_docx, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                xml_s = data.decode("utf-8")
+                xml_s = xml_s.replace("<w:cantSplit/>", '<w:cantSplit w:val="0"/>', 1)
+                xml_s = xml_s.replace('w:ascii="TH Sarabun New"', 'w:ascii="Arial"', 1)
+                data = xml_s.encode("utf-8")
+            zout.writestr(item, data)
+
+    viols = audit_docx_xml_structure(bad_docx, profile="TCEP_THAI_2569")
+    assert any("w:ascii='Arial'" in v for v in viols), viols
+    assert any("missing enabled <w:cantSplit/>" in v for v in viols), viols
+
+    # Run with omitted w:sz/w:szCs inheriting 10pt from Normal/docDefaults must fail polish font audit
+    inherited_docx = tmp_path / "inherited_small.docx"
+    with zipfile.ZipFile(out_docx, "r") as zin, zipfile.ZipFile(inherited_docx, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                xml_s = data.decode("utf-8")
+                xml_s = xml_s.replace('<w:sz w:val="32"/>', "", 1)
+                xml_s = xml_s.replace('<w:szCs w:val="32"/>', "", 1)
+                data = xml_s.encode("utf-8")
+            zout.writestr(item, data)
+
+    rep_inh = audit_manuscript_polish(doc, profile="TCEP_THAI_2569", docx_path=inherited_docx)
+    assert rep_inh.passed is False
+    assert any("Font size violation" in v or "Unverifiable font size" in v for v in rep_inh.violations)
+
+    # Conversion failure must fail closed rather than returning passed=True
+    monkeypatch.setattr(pqa, "_convert_docx_to_pdf", lambda *a, **kw: (None, "libreoffice_failed"))
+    pag_fail = audit_docx_pagination(out_docx, profile="TCEP_THAI_2569", pdf_renderer="auto")
+    assert pag_fail.passed is False
+    assert any(i.kind == "conversion_failed" for i in pag_fail.issues)

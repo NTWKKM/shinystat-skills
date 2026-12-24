@@ -85,4 +85,4 @@ Complete when every box is verified against an artifact or tool output:
   1. *Zero-PHI*: `len(phi_violations) == 0` across narrative and `TableBlock`s; synthetic IDs only.
   2. *Numerical Traceability*: `len(untraced_numbers) == 0` (`allowed_untraced` whitelisted) plus table-to-results reconciliation against `results_dict`.
   3. *Causal & E-value Check*: `has_causal_caveat == True` for observational/causal runs or causal claims.
-  4. *Methods, Retention & Polish*: `has_methods == True`, `has_retention_flow == True`; with `profile`, zero placeholders/limits/font violations (`audit_manuscript_polish`, `audit_docx_pagination`).
+  4. *Methods, Retention & Polish*: `has_methods == True`, `has_retention_flow == True`; with `profile`, zero placeholders/limits violations (`audit_manuscript_polish`; `audit_docx_pagination` for DOCX, format-specific checks otherwise).

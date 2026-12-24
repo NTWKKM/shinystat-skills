@@ -676,7 +676,7 @@ def export_citations_viewer_audit(
 
 
 _REVIEW_TITLE_RE = re.compile(
-    r"\b(?:narrative|literature|scoping)\s+review\b", re.IGNORECASE
+    r"\b(?:narrative|literature|scoping|systematic)\s+review\b", re.IGNORECASE
 )
 _QUANT_CLAIM_RE = re.compile(
     r"\d+(?:\.\d+)?\s*%|\b(?:OR|aOR|HR|aHR|RR|aRR|AUC|AUROC|CI)\s*[=:]?\s*\d",
@@ -707,7 +707,10 @@ def _sentence_lookup_by_ref(narrative_text: str) -> dict[str, list[str]]:
     mapping: dict[str, list[str]] = {}
     if not narrative_text:
         return mapping
-    for chunk in re.split(r"(?<=[.!?])\s+|\n+", narrative_text):
+    segmented = _SENTENCE_SPLIT_RE.sub(
+        lambda m: f"{m.group(1) or ''}\x1f", narrative_text.strip()
+    )
+    for chunk in segmented.split("\x1f"):
         sent = chunk.strip()
         if not sent:
             continue
@@ -753,7 +756,14 @@ def audit_citations_for_profile(
 
         # 1. Secondary review check
         is_review = (
-            pub_type in {"review", "narrative_review", "literature_review"}
+            pub_type
+            in {
+                "review",
+                "narrative_review",
+                "literature_review",
+                "scoping_review",
+                "systematic_review",
+            }
             or bool(_REVIEW_TITLE_RE.search(title))
         )
         if is_review and not raw_ref.get("primary_meta_analysis", False):
@@ -764,23 +774,27 @@ def audit_citations_for_profile(
                     "Unwrap and cite the primary empirical cohort study before submission."
                 )
 
-        # 2. Conference abstract prior disclosure
+        # 2. Conference abstract prior disclosure (checked per citing sentence)
         if _ABSTRACT_MARKER_RE.search(combined):
             citing_sents = ref_sentences.get(ref_id, [])
-            if citing_sents:
-                joined = " ".join(citing_sents)
-                has_abs_disc = bool(_ABSTRACT_DISCLOSURE_RE.search(joined))
-                has_n_disc = bool(_SAMPLE_SIZE_DISCLOSURE_RE.search(joined))
-                if not (has_abs_disc and has_n_disc):
-                    missing = []
-                    if not has_abs_disc:
-                        missing.append("abstract/บทคัดย่อ disclosure")
-                    if not has_n_disc:
-                        missing.append("sample size (n=...)")
-                    warnings.append(
-                        f"{ref_id}: Conference abstract prior missing {' and '.join(missing)} "
-                        "in the citing narrative."
-                    )
+            missing_parts: set[str] = set()
+            for sent in citing_sents:
+                has_abs_disc = bool(_ABSTRACT_DISCLOSURE_RE.search(sent))
+                has_n_disc = bool(_SAMPLE_SIZE_DISCLOSURE_RE.search(sent))
+                if not has_abs_disc:
+                    missing_parts.add("abstract/บทคัดย่อ disclosure")
+                if not has_n_disc:
+                    missing_parts.add("sample size (n=...)")
+            if missing_parts:
+                ordered_missing = [
+                    lbl
+                    for lbl in ("abstract/บทคัดย่อ disclosure", "sample size (n=...)")
+                    if lbl in missing_parts
+                ]
+                warnings.append(
+                    f"{ref_id}: Conference abstract prior missing {' and '.join(ordered_missing)} "
+                    "in the citing narrative sentence."
+                )
 
         # 3. Vancouver issue-number check on raw_reference or volume
         if prof.vancouver_omit_issue_number:

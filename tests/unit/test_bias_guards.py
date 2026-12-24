@@ -161,3 +161,18 @@ def test_table1_optional_test_cols_and_missing_denominators_parity():
 
     with pytest.raises(ValueError, match="not found"):
         generate_table_one(df, strata="sip", optional_test_cols=["no_such_col"])
+
+    # Stratum with zero tested patients must display 0/0 (—), not 0/0 (0.0%)
+    df_zero = pd.DataFrame(
+        {"sip": [0, 0, 1, 1], "uds": [np.nan, np.nan, 0.0, 1.0]}
+    )
+    t1_zero = generate_table_one(df_zero, strata="sip", optional_test_cols=["uds"])
+    pos_row = t1_zero[t1_zero["Characteristic"].str.contains("Positive among tested")].iloc[0]
+    assert pos_row["0"] == "0/0 (—)"
+    assert pos_row["1"] == "1/2 (50.0%)"
+
+    c_t1_zero = ns["generate_table_one"](
+        df_zero, strata="sip", continuous_vars=[], categorical_vars=[], optional_test_cols=["uds"]
+    )
+    c_pos_row = c_t1_zero[c_t1_zero["Characteristic"].str.contains("Positive among tested")].iloc[0]
+    assert any(v == "0/0 (—)" for v in c_pos_row.values)

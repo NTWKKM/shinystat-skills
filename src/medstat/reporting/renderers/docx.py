@@ -117,6 +117,7 @@ def _apply_column_widths(table, total_width_in: float, n_cols: int) -> None:
     """Allocate ~44% of usable width to Column 0 for wide clinical tables (n_cols >= 3)."""
     if n_cols <= 0:
         return
+    table.autofit = False
     if n_cols >= 3:
         first_w = total_width_in * 0.44
         other_w = (total_width_in - first_w) / (n_cols - 1)

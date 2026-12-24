@@ -367,7 +367,7 @@ def generate_table_one(
                 "Characteristic": f"   {var} — Positive among tested, n (%)",
                 "Overall": f"{pos_all}/{n_tested_all} ({pct_pos_all:.{digits}f}%)"
                 if n_tested_all > 0
-                else "0/0 (0.0%)",
+                else "0/0 (—)",
             }
             pos_groups_bin = []
             for s in strata_levels:
@@ -376,7 +376,7 @@ def generate_table_one(
                 n_p = int((g_obs == 1.0).sum())
                 pct_p = (n_p / n_g * 100.0) if n_g > 0 else 0.0
                 pos_row[f"{s}"] = (
-                    f"{n_p}/{n_g} ({pct_p:.{digits}f}%)" if n_g > 0 else "0/0 (0.0%)"
+                    f"{n_p}/{n_g} ({pct_p:.{digits}f}%)" if n_g > 0 else "0/0 (—)"
                 )
                 pos_groups_bin.append((g_obs == 1.0).astype(int))
 
@@ -430,7 +430,7 @@ def generate_table_one(
                     "Characteristic": f"      {cat}",
                     "Overall": f"{n_cat}/{n_tested_all} ({pct_cat:.{digits}f}%)"
                     if n_tested_all > 0
-                    else "0/0 (0.0%)",
+                    else "0/0 (—)",
                 }
                 grp_props = []
                 for s in strata_levels:
@@ -441,7 +441,7 @@ def generate_table_one(
                     cat_row[f"{s}"] = (
                         f"{n_c}/{n_grp} ({pct_c:.{digits}f}%)"
                         if n_grp > 0
-                        else "0/0 (0.0%)"
+                        else "0/0 (—)"
                     )
                     grp_props.append((g_vals == cat).astype(int))
                 if include_p and strata_levels:

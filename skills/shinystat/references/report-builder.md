@@ -367,14 +367,20 @@ try:
                 el = rPr.find(qn(tag)) or OxmlElement(tag)
                 if el.getparent() is None: rPr.append(el)
                 el.set(qn("w:val"), str(int(round(pt * 2))))
+        def _sp(p):
+            if is_thai:
+                pPr = p._p.get_or_add_pPr(); sp = pPr.find(qn("w:spacing")) or OxmlElement("w:spacing")
+                if sp.getparent() is None: pPr.append(sp)
+                sp.set(qn("w:line"), "312"); sp.set(qn("w:lineRule"), "auto")
+            return p
         doc = docx.Document()
         for sec in doc.sections:
             sec.top_margin = sec.bottom_margin = sec.left_margin = sec.right_margin = Inches(1.0)
             sec.page_width, sec.page_height = Twips(11906 if is_thai else 12240), Twips(16838 if is_thai else 15840)
-        _sf(doc.add_paragraph().add_run(title.replace("[ ] ", "[\u00a0]\u00a0")), head_pt, bold=True)
-        if "narrative" in results: _sf(doc.add_paragraph().add_run(str(results["narrative"]).replace("[ ] ", "[\u00a0]\u00a0")), body_pt)
+        _sf(_sp(doc.add_paragraph()).add_run(title.replace("[ ] ", "[\u00a0]\u00a0")), head_pt, bold=True)
+        if "narrative" in results: _sf(_sp(doc.add_paragraph()).add_run(str(results["narrative"]).replace("[ ] ", "[\u00a0]\u00a0")), body_pt)
         for caption, df in tables.items():
-            p = doc.add_paragraph(); p.paragraph_format.keep_with_next = True; _sf(p.add_run(caption), body_pt, bold=True)
+            p = _sp(doc.add_paragraph()); p.paragraph_format.keep_with_next = True; _sf(p.add_run(caption), body_pt, bold=True)
             tbl = doc.add_table(rows=len(df) + 1, cols=len(df.columns))
             for j, col in enumerate(df.columns): _sf(tbl.cell(0, j).paragraphs[0].add_run(str(col)), tbl_pt, bold=True)
             for i, (_, row) in enumerate(df.iterrows()):
@@ -384,25 +390,16 @@ try:
                 if r_idx == 0: trPr.append(parse_xml(f"<w:tblHeader {nsdecls('w')}/>"))
             tbl._tbl.tblPr.append(parse_xml(f"<w:tblBorders {nsdecls('w')}><w:top w:val=\"single\" w:sz=\"12\" w:space=\"0\" w:color=\"000000\"/><w:bottom w:val=\"single\" w:sz=\"12\" w:space=\"0\" w:color=\"000000\"/><w:insideH w:val=\"none\"/><w:left w:val=\"none\"/><w:right w:val=\"none\"/><w:insideV w:val=\"none\"/></w:tblBorders>"))
             mfn = df.attrs.get("missing_footnote") if hasattr(df, "attrs") else None
-            if mfn: _sf(doc.add_paragraph().add_run(str(mfn)), body_pt)
+            if mfn: _sf(_sp(doc.add_paragraph()).add_run(str(mfn)), body_pt)
         for fp in (figure_paths or []):
             if Path(fp).exists(): doc.add_picture(str(fp), width=Inches(6.27 if is_thai else 6.5))
         doc.save(out_path); return out_path
 
 except ImportError:
     # Automatic fallback when python-docx is unavailable
-    def generate_docx_report(
-        title: str,
-        results: dict,
-        tables: dict[str, pd.DataFrame],
-        figure_paths: list[str] = None,
-        out_path: str = "report.docx",
-    ) -> str:
-        if Path(out_path).suffix.lower() == ".docx":
-            out_path = str(Path(out_path).with_suffix(".html"))
-        return generate_html_report(
-            title, results, tables, figure_paths, out_path=out_path
-        )
+    def generate_docx_report(title: str, results: dict, tables: dict[str, pd.DataFrame], figure_paths: list[str] = None, out_path: str = "report.docx", profile: str = "ICMJE_LETTER") -> str:
+        if Path(out_path).suffix.lower() == ".docx": out_path = str(Path(out_path).with_suffix(".html"))
+        return generate_html_report(title, results, tables, figure_paths, out_path=out_path)
 ```
 
 ### 2D. Standalone PowerPoint Deck Generator (`.pptx`)
@@ -1761,12 +1758,15 @@ def verify_standalone_integrity(
         _ph = ((r"\bversion\s+X{2,}\b", "Version"), (r"\b25X{2}\b", "Year"), (r"\bX{4,}\b", "XXXX"), (r"\b(?:TODO|TBD|FIXME)\b", "TODO"), (r"\[ระบุ[^\]]*\]", "Thai [ระบุ...]"), (r"\[insert[^\]]*\]", "Insert"))
         for _p, _l in _ph: polish_violations.extend(f"{_l} placeholder ('{_m.group(0)}')" for _m in re.finditer(_p, all_text, re.I))
         _pk = str(profile).strip().upper()
-        if _pk in {"THAI_BOARD_A4", "TCEP_THAI_2569"} and (_am := re.search(r"(?:^|\n)#*\s*(?:english\s+)?abstract\b(.*?)(?=\n#*\s*(?:บทคัดย่อ|keywords|introduction|บทนำ)\b|\Z)", all_text, re.I | re.S)):
-            _ab = _am.group(1)
-            for _hd in ("Background", "Objective", "Methods", "Results", "Conclusion"):
-                if not re.search(rf"\b{_hd}\s*:", _ab, re.I): polish_violations.append(f"English abstract missing '{_hd}:' ({_pk}).")
-                _ab = re.sub(rf"\b{_hd}\s*:", " ", _ab, flags=re.I)
-            if (_wc := len(_ab.split())) > 300: polish_violations.append(f"English abstract has {_wc} words (> 300 limit for {_pk}).")
+        if _pk in {"THAI_BOARD_A4", "TCEP_THAI_2569"}:
+            _am = re.search(r"(?:^|\n)#*\s*(?:english\s+)?abstract\b(.*?)(?=\n#+\s+|\n(?:บทคัดย่อ|keywords|คำสำคัญ|introduction|บทนำ|references?|เอกสารอ้างอิง)\b|\n(?:methods?|วิธี(?:ดำเนินการ)?วิจัย|results?|ผลการวิจัย|discussion|วิจารณ์|conclusion|สรุป)\b(?!\s*:)|\Z)", all_text, re.I | re.S)
+            if not _am: polish_violations.append(f"English abstract section ('Abstract') missing under {_pk}.")
+            else:
+                _ab = _am.group(1)
+                for _hd in ("Background", "Objective", "Methods", "Results", "Conclusion"):
+                    if not re.search(rf"\b{_hd}\s*:", _ab, re.I): polish_violations.append(f"English abstract missing '{_hd}:' ({_pk}).")
+                    _ab = re.sub(rf"\b{_hd}\s*:", " ", _ab, flags=re.I)
+                if (_wc := len(_ab.split())) > 300: polish_violations.append(f"English abstract has {_wc} words (> 300 limit for {_pk}).")
     return {"passed": len(violations) == 0 and has_caveat and traceability_passed and len(lin_violations) == 0 and len(polish_violations) == 0, "phi_violations": violations, "has_causal_caveat": has_caveat, "untraced_numbers": untraced_nums, "traceability_passed": traceability_passed, "has_manifest": has_manifest, "lineage_violations": lin_violations, "polish_violations": polish_violations, "warnings": sa_warnings}
 ```
 
