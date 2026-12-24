@@ -156,6 +156,18 @@ def test_cloud_verify_standalone_integrity_placeholder_parity():
     assert out_bounded["polish_violations"] == []
 
 
+    # Standalone verifier keeps standalone Methods:\n inside abstract while stopping at post-Conclusion Methods:\n
+    standalone_label_text = (
+        "Abstract\n"
+        "Background:\nShort bg.\nObjective:\nShort obj.\nMethods:\nShort m.\n"
+        "Results:\nShort r.\nConclusion:\nShort c.\n"
+        "Methods:\n" + " ".join(["bodyword"] * 350)
+    )
+    out_sl = ns["verify_standalone_integrity"](
+        standalone_label_text, {}, profile="TCEP_THAI_2569"
+    )
+    assert out_sl["polish_violations"] == []
+
     # Standalone verifier also stops at colon-terminated body heading after single-line abstract
     colon_heading_text = (
         "Abstract\n"

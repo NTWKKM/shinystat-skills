@@ -1760,10 +1760,11 @@ def verify_standalone_integrity(
         for _p, _l in _ph: polish_violations.extend(f"{_l} placeholder ('{_m.group(0)}')" for _m in re.finditer(_p, all_text, re.I))
         _pk = str(profile).strip().upper()
         if _pk in {"THAI_BOARD_A4", "TCEP_THAI_2569"}:
-            _am = re.search(r"(?:^|\n)#*\s*(?:english\s+)?abstract\b(.*?)(?=\n#+\s+|\n(?:บทคัดย่อ|keywords|คำสำคัญ|introduction|บทนำ|references?|เอกสารอ้างอิง)\b|\n(?:\d+(?:\.\d+)*\.?\s*)?(?:methods?|วิธี(?:ดำเนินการ)?วิจัย|results?|ผลการวิจัย|discussion|วิจารณ์|conclusion|สรุป)\s*:?\s*(?:\n|\Z)|\Z)", all_text, re.I | re.S)
+            _am = re.search(r"(?:^|\n)#*\s*(?:english\s+)?abstract\b(.*?)(?=\n#+\s+|\n(?:บทคัดย่อ|keywords|คำสำคัญ|introduction|บทนำ|references?|เอกสารอ้างอิง)\b|\n(?:\d+(?:\.\d+)*\.?\s*)?(?:methods?|วิธี(?:ดำเนินการ)?วิจัย|results?|ผลการวิจัย|discussion|วิจารณ์|conclusion|สรุป)\s*(?:\n|\Z)|\Z)", all_text, re.I | re.S)
             if not _am: polish_violations.append(f"English abstract section ('Abstract') missing under {_pk}.")
             else:
                 _ab = _am.group(1)
+                if (_cm := re.search(r"\bconclusion\s*:", _ab, re.I)) and (_bh := re.search(r"\n(?:\d+(?:\.\d+)*\.?\s*)?(?:methods?|results?|discussion|conclusion|วิธี(?:ดำเนินการ)?วิจัย|ผลการวิจัย|วิจารณ์|สรุป)\s*:\s*(?:\n|\Z)", _ab[_cm.end():], re.I)): _ab = _ab[:_cm.end() + _bh.start()]
                 for _hd in ("Background", "Objective", "Methods", "Results", "Conclusion"):
                     if not re.search(rf"\b{_hd}\s*:", _ab, re.I): polish_violations.append(f"English abstract missing '{_hd}:' ({_pk}).")
                     _ab = re.sub(rf"\b{_hd}\s*:", " ", _ab, flags=re.I)
